@@ -46,6 +46,12 @@ file, which the site links to. It holds:
 * Sebastian's birth as the certificate gives it twice, on its first page
   and on its back, each with an excerpt of its own (docs/MODELING.md,
   "Reference pattern");
+* Gustav's official name as the naturalisation gives it, at the rank a
+  curator prefers it, his nickname as a curator states it from the tree,
+  with no run, and a batch write's process record projected onto the run
+  item of the extract's readings: a record that does not say whether it is
+  unratified, with its extraction's model and start (docs/RUN_PROVENANCE.md,
+  "Recorded facts");
 * people whose births are years before or after the privacy check's
   cutoff, at a decade's or a century's precision (a century by its first
   year), with stated ranges and ranks, of unknown value, or none, but
@@ -85,7 +91,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from wikibaseintegrator.datatypes import Time
+from wikibaseintegrator.datatypes import String, Time
+from wikibaseintegrator.models import Reference
 from wikibaseintegrator.wbi_enums import WikibaseRank, WikibaseSnakType
 
 from tests.fixtures import example_universe as u
@@ -101,6 +108,11 @@ from tests.fixtures.instance_shapes import (
 from yizkr.backup import ExclusionReport, exclusion_report
 from yizkr.core import sparql
 from yizkr.core.privacy import DEFAULT_CUTOFF_YEARS
+from yizkr.core.provenance import (
+    ProcessRecord,
+    StageProvenance,
+    record_digest,
+)
 from yizkr.disagreement import (
     CONTAINMENT,
     FETCH,
@@ -112,7 +124,12 @@ from yizkr.disagreement import (
 )
 from yizkr.model.schema import load_manifest
 from yizkr.queries.publish import load_templates, render_for_instance
-from yizkr.staticsite import UNDATED_DEATH, publish_site, visible
+from yizkr.staticsite import (
+    UNDATED_DEATH,
+    SiteBuilder,
+    publish_site,
+    visible,
+)
 
 pytestmark = pytest.mark.live
 PREFERRED = WikibaseRank.PREFERRED
@@ -1083,6 +1100,90 @@ def write_homonyms(f: Fixture) -> None:
     f.reading("son", "father", f.item("father"), "hypothetical")
 
 
+# -- each value's provenance -------------------------------------------------
+#
+# Gustav's official name as the naturalisation gives it, which a curator
+# marks preferred, and his nickname as a curator states it from the tree,
+# with no run. Neither property is compared or dated, so the disagreement
+# report and the timeline do not change. The extract's readings cite a run
+# item onto which a batch write's process record is projected, as
+# run_statements projects one (docs/RUN_PROVENANCE.md, "Recorded facts"):
+# the record does not say whether it is unratified, and its extraction
+# stage records its model and start, its write stage neither. Every other
+# run item of the fixture states its kind alone.
+
+NAMED = said("gustav-loebig", "official_name", "naturalisation-1952")
+NICKNAMED = said("gustav-loebig", "nickname", "family-tree-1984")
+MODEL = "example-model"
+EXTRACTED = datetime(2026, 10, 6, 9, 0, tzinfo=UTC)
+BATCH_WRITE = ProcessRecord(
+    kind="batch-write-context",
+    stages=(
+        StageProvenance(
+            stage="extraction",
+            process="model",
+            model_identifier=MODEL,
+            started_at=EXTRACTED,
+        ),
+        StageProvenance(stage="write-preparation", process="deterministic"),
+    ),
+)
+# the source whose readings' run item carries the record
+PROJECTED = "extract"
+
+
+def write_provenance(f: Fixture) -> None:
+    f.reading(
+        "gustav",
+        "official_name",
+        text(NAMED.value),
+        "naturalisation",
+        excerpt=NAMED.excerpt,
+        rank=PREFERRED,
+    )
+    f.curated(
+        "gustav",
+        "nickname",
+        text(NICKNAMED.value, "de"),
+        "tree",
+        excerpt=NICKNAMED.excerpt,
+        language=language("tree"),
+    )
+    run = f"run of {PROJECTED}"
+    assert run in f.run_keys
+    projected = [
+        f.state(run, "process_kind", string(BATCH_WRITE.kind)),
+        f.state(run, "unratified_run", string("unknown")),
+    ]
+    for stage in BATCH_WRITE.stages:
+        qualifiers = [("process_kind", string(stage.process))]
+        if stage.model_identifier:
+            qualifiers.append(
+                ("model_identifier", string(stage.model_identifier))
+            )
+        if stage.started_at:
+            started = stage.started_at.isoformat().replace("+00:00", "Z")
+            qualifiers.append(("process_started_at", string(started)))
+        projected.append(
+            f.state(
+                run,
+                "run_stage",
+                string(stage.stage),
+                qualifiers=tuple(qualifiers),
+            )
+        )
+    # each statement cites the record by its digest, as the projection's do
+    for statement in projected:
+        record = Reference()
+        record.add(
+            String(
+                prop_nr=f.properties["run_record_sha256"],
+                value=record_digest(BATCH_WRITE),
+            )
+        )
+        statement.references.add(record)
+
+
 # the fixture's items with person evidence, which the site lists and the
 # check assesses: a death event that states a birth or only a deprecated
 # cause of death, an organization with a birth and a vessel typed human
@@ -1177,6 +1278,7 @@ def write_fixture(client) -> Fixture:
     write_births(f)
     write_person_evidence(f)
     write_homonyms(f)
+    write_provenance(f)
     f.write()
     merge_duplicate(f)
     return f
@@ -1267,6 +1369,34 @@ def described(markup: str) -> dict[str, list[str]]:
 def shown(entries: list[str]) -> list[str]:
     """What a reader sees of each entry, sorted."""
     return sorted(map(visible, entries))
+
+
+def stated_at(site: Site, source: str, excerpt: str | None = None) -> str:
+    """What a reader sees of the block of a reading or a curator's
+    statement on page 1 of `source`, beside its value."""
+    return f"{site.label(source)}, page number: 1" + (
+        f": {excerpt}" if excerpt else ""
+    )
+
+
+def run_of(site: Site, source: str) -> str:
+    """What a person page says of the run item that the readings of
+    `source` cite: the projected batch write's record for the extract's,
+    and for every other the kind alone that it states."""
+    qid = site.graph.qids[f"run of {source}"]
+    unsaid = "its record does not say whether it is unratified"
+    if source == PROJECTED:
+        return (
+            f"process {qid}: {unsaid}; model {MODEL}; "
+            f"extraction started {EXTRACTED:%Y-%m-%d}"
+        )
+    return f"process {qid}: {unsaid}; no model recorded; no start recorded"
+
+
+def read_by(site: Site, source: str, excerpt: str | None = None) -> str:
+    """What a reader sees after a value read from page 1 of `source`: its
+    block, then its run item."""
+    return stated_at(site, source, excerpt) + run_of(site, source)
 
 
 def timeline(site: Site) -> tuple[list[str], list[str]]:
@@ -1376,17 +1506,19 @@ def value(row: dict, name: str) -> str | None:
 def test_a_person_page_shows_every_attributed_value_and_picks_none(site):
     # the extract and the naturalisation disagree on Gustav's day of birth
     # and give his birthplace at two resolutions: the page shows every
-    # value, each with the source that states it, and picks none
+    # value, each with the source block that states it and its run, and
+    # picks none
     values = described(site.person("gustav"))
     births = values["date of birth"]
     assert shown(births) == sorted(
-        f"{day(birth.value)}{site.label(source)}"
+        f"{day(birth.value)}{read_by(site, source, birth.excerpt)}"
         for source, birth in BIRTHS.items()
     )
     assert shown(values["place of birth"]) == sorted(
         [
-            f"{site.label('address')}{site.label('extract')}",
-            f"{site.label('town')}{site.label('naturalisation')}",
+            f"{site.label('address')}{read_by(site, 'extract', HOME)}",
+            f"{site.label('town')}"
+            + read_by(site, "naturalisation", NATURALISED_PLACE.excerpt),
         ]
     )
     for entries in (births, values["place of birth"]):
@@ -1399,16 +1531,18 @@ def test_a_person_page_shows_every_attributed_value_and_picks_none(site):
     # before it
     assert shown(described(site.person("century"))["date of birth"]) == sorted(
         [
-            f"19th century{site.label('tree')}",
-            f"1900{site.label('card')}",
-            f"1800{site.label('extract')}",
+            f"19th century{read_by(site, 'tree')}",
+            f"1900{read_by(site, 'card')}",
+            f"1800{read_by(site, 'extract')}",
         ]
     )
 
     # a date's own range shows beside it, at its own precision, under its
     # qualifier's label: "after 1945" names its one bound
     (death,) = described(site.person("rahel"))["date of death"]
-    assert visible(death) == f"{AFTER}{site.label('tree')}"
+    assert (
+        visible(death) == f"{AFTER}{read_by(site, 'tree', RAHEL_DIED.excerpt)}"
+    )
     assert site.cited("tree") in death
 
     # an adoptive father, with the kind of parenthood and the word the
@@ -1583,10 +1717,14 @@ def test_a_person_page_shows_each_death_as_its_source_states_it(site):
     page = site.person("caecilie")
     deaths = described(page)["date of death"]
     (unknown,) = [e for e in deaths if visible(e).startswith(UNDATED_DEATH)]
-    assert visible(unknown) == f"{UNDATED_DEATH}{site.label('certificate')}"
+    assert visible(unknown) == (
+        UNDATED_DEATH + read_by(site, "certificate", LATE_WIFE.excerpt)
+    )
     assert site.cited("certificate") in unknown
     (dated,) = [e for e in deaths if visible(e).startswith(day(DIED.value))]
-    assert visible(dated) == f"{day(DIED.value)}{site.label('register')}"
+    assert visible(dated) == (
+        day(DIED.value) + read_by(site, "register", DIED.excerpt)
+    )
     assert site.cited("register") in dated
     (bound,) = [e for e in deaths if "(derived)" in e]
     assert visible(bound).startswith(
@@ -1880,3 +2018,73 @@ def test_the_gallery_and_the_disagreement_report_show_the_fixture(
         if row.entity == iri("gustav")
     }
     assert frozenset((iri("address"), iri("town"))) in compared
+
+
+def test_a_person_page_shows_each_values_sources_runs_and_rank(site):
+    # each of Gustav's births lists its source block with the page and
+    # excerpt written, and apart from it its run item, linked to the item
+    # in the wiki and described from that item's own statements: the
+    # extract's, which holds the batch write's record, with its unknown
+    # unratified state and its extraction's model and day, and the
+    # naturalisation's, which states its kind alone
+    wiki = site.graph.client.config.wikibase_url
+    values = described(site.person("gustav"))
+    for source, birth in BIRTHS.items():
+        (entry,) = [
+            e
+            for e in values["date of birth"]
+            if site.label(source) in visible(e)
+        ]
+        (block,) = re.findall(r'<span class="source">(.*?)</span>', entry)
+        assert visible(block) == stated_at(site, source, birth.excerpt)
+        assert site.cited(source) in block
+        excerpt = html.escape(birth.excerpt)
+        assert f'<q lang="{language(source)}">{excerpt}</q>' in block
+        (process,) = re.findall(r'<span class="process">(.*?)</span>', entry)
+        assert visible(process) == run_of(site, source)
+        run = site.graph.qids[f"run of {source}"]
+        assert f'<a href="{wiki}/wiki/Item:{run}">{run}</a>' in process
+
+    # a rank a curator gives a machine reading shows beside it, and leaves
+    # its run as it reads on any other value
+    (official,) = values["official name"]
+    assert visible(official) == (
+        f"{NAMED.value} preferred rank"
+        + read_by(site, "naturalisation", NAMED.excerpt)
+    )
+    assert f'{NAMED.value} <span class="rank">preferred rank</span>' in (
+        official
+    )
+    # a curator's statement, which cites no run: its source, and "curator"
+    (nickname,) = values["nickname"]
+    assert visible(nickname) == (
+        f"{NICKNAMED.value}{stated_at(site, 'tree', NICKNAMED.excerpt)}curator"
+    )
+
+    # the run-item reader gives what the query service holds of the
+    # projected record, and nothing for a run item that states its kind
+    # alone
+    runs = SiteBuilder(site.graph.client.config, site.out).query_run_items()
+    projected = runs[site.graph.qids[f"run of {PROJECTED}"]]
+    assert projected.kinds == {BATCH_WRITE.kind}
+    assert projected.unratified == {"unknown"}
+    assert projected.scratch_runs == ()
+    assert set(projected.stages) == {
+        ("extraction", "model", MODEL, "2026-10-06T09:00:00Z"),
+        ("write-preparation", "deterministic", "", ""),
+    }
+    bare = runs[site.graph.qids["run of naturalisation"]]
+    assert (bare.kinds, bare.unratified, bare.stages) == (set(), set(), ())
+
+    # every page's header states the frame, and the stack holds no scratch
+    # run, so no page carries the scratch notice
+    assert site.summary["scratch_runs"] == []
+    pages = list(site.out.rglob("*.html"))
+    assert len(pages) > len(PEOPLE)
+    for page in pages:
+        text = page.read_text()
+        (frame,) = re.findall(r'</nav><p class="frame">(.*?)</p>', text)
+        assert "one interpretation of one source at one point in time" in (
+            frame
+        )
+        assert 'class="scratch"' not in text
