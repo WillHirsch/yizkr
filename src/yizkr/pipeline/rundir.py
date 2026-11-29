@@ -158,6 +158,13 @@ class DispatchStopped(Exception):
     """The run's control file paused or aborted this stage's slice."""
 
 
+class ScratchRefused(RuntimeError):
+    """The driver will not start, or go on: what the message names has to
+    change first. Nothing was dispatched for it. The scratch driver
+    (yizkr.pipeline.scratch, which raises it under that name too), the
+    call estimate and the components they hold raise it."""
+
+
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 

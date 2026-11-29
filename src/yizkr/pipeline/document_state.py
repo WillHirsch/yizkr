@@ -620,6 +620,26 @@ def _write_view(path: Path, text: str) -> bool:
     return True
 
 
+def set_aside_reason(doc: DocumentRun) -> str | None:
+    """Why the driver sets the document's directory aside before its
+    stages and starts the document afresh in a new one, or None when the
+    directory stands: the source's bytes are not the ones its state.json
+    records, or the directory holds files nothing records the making of
+    (DocumentRun.unrecorded), named by the record it lacks. The reason
+    goes into the run's `set-aside` event."""
+    if doc.state.content_sha1 and doc.state.content_sha1 != doc.sha1:
+        return "content changed"
+    if doc.unrecorded:
+        return (
+            "no derivations.json records what the files in its directory "
+            "were derived from"
+            if not doc.derivations.path.exists()
+            else "no state.json records the artifact the files in its "
+            "directory were made for"
+        )
+    return None
+
+
 def _set_aside(directory: Path) -> Path:
     """Move a document directory aside whole, never deleting anything in
     it: `letter` becomes `.letter.superseded-<n>` beside it (first free
