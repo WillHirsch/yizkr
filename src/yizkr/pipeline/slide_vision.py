@@ -12,12 +12,12 @@ ContainerPreparations it is given, at every call, so it observes the list
 as discovery expands it.
 
 Where the selected slides are rendered is an argument, a RenderWorkspace:
-a run's renders, observes and checks them in the document's own
-`slide-render-workspace/` directory; the call estimate
-(yizkr.pipeline.estimate) gives one of its own, which keeps rendering out
-of the run's directories. Neither takes a driver, and the driver decides
-when each operation runs. A refusal is a ScratchRefused, as the driver's
-own are.
+a run renders, observes and checks them in the document's own
+`slide-render-workspace/` directory, and the call estimate
+(yizkr.pipeline.estimate) gives a workspace of its own, which keeps
+rendering out of the run's directories. Neither class takes a driver, and
+the driver decides when each operation runs. A refusal is a
+ScratchRefused, as the driver's own are.
 """
 
 from __future__ import annotations

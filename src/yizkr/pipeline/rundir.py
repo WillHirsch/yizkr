@@ -160,9 +160,10 @@ class DispatchStopped(Exception):
 
 class ScratchRefused(RuntimeError):
     """The driver will not start, or go on: what the message names has to
-    change first. Nothing was dispatched for it. The scratch driver
-    (yizkr.pipeline.scratch, which raises it under that name too), the
-    call estimate and the components they hold raise it."""
+    change first. Nothing was dispatched for it. The scratch driver, the
+    call estimate and the components they hold raise it. It is importable
+    from yizkr.pipeline.scratch too, whose PreflightFailed and
+    ScratchRunInUse are refusals of this kind."""
 
 
 def _now() -> str:
