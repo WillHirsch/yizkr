@@ -7,9 +7,9 @@ formatter; this file follows a century from the claim through the writer,
 to the value Wikibase stores and the one the query service serves, and on
 to what the site shows and the span the report compares. It also pins the
 rule the extraction prompts carry, and the refusal of a century given in
-another count. tests/integration/test_live_century_dates.py checks the
-value stored on the running stack and Wikibase's own display of it, and
-the required lane the rest on a real query service: the report's span in
+another count. The required lane checks the value stored and Wikibase's
+own display of it (tests/fictional_integration/test_stored_shapes.py),
+and the rest on a real query service: the report's span in
 tests/fictional_integration/test_production_queries.py, and the site's
 name for the value served in
 tests/fictional_integration/test_static_site.py. A date before the common

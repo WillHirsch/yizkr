@@ -84,6 +84,50 @@ REQUIRED_CASES = (
         "test_assignment_writes",
         "test_partial_writes_recover_and_ambiguous_support_refuses",
     ),
+    # After the two cases above, which compare snapshots of their whole
+    # stack: these leave unknown values, a curator's no value and terms in
+    # the instance's own order on it.
+    Case(
+        "assignments",
+        "test_stored_shapes",
+        "test_unknown_values_are_written_once_apart_from_a_curators_no_value",
+    ),
+    Case(
+        "assignments",
+        "test_stored_shapes",
+        "test_quantities_and_a_century_are_kept_as_wikibase_counts_them",
+    ),
+    Case(
+        "assignments",
+        "test_stored_shapes",
+        "test_a_gedcom_export_without_a_language_is_kept_undetermined",
+    ),
+    Case(
+        "assignments",
+        "test_stored_shapes",
+        "test_text_sent_decomposed_is_kept_in_nfc_each_page_its_own_block",
+    ),
+    Case(
+        "assignments",
+        "test_stored_shapes",
+        "test_locators_are_kept_on_one_line_cleaned_up_and_within_the_limit",
+    ),
+    Case(
+        "assignments",
+        "test_stored_shapes",
+        "test_terms_are_kept_trimmed_cleaned_up_in_nfc_and_within_the_limit",
+    ),
+    Case(
+        "assignments",
+        "test_stored_shapes",
+        "test_a_character_python_does_not_know_is_kept_in_the_instances_order",
+    ),
+    # Last of the module: it repeats every write the cases above made.
+    Case(
+        "assignments",
+        "test_stored_shapes",
+        "test_a_repeated_write_through_a_fresh_client_sends_no_edit",
+    ),
     Case(
         "identity",
         "test_assignment_authority",

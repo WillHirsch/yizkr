@@ -284,6 +284,22 @@ def _synchronize(client):
         time.sleep(2)
 
 
+def _mapping_page(client, title):
+    """The latest revision of the vocabulary's mapping page, and its text."""
+    (page,) = client.api_get(
+        {
+            "action": "query",
+            "prop": "revisions",
+            "titles": title,
+            "rvprop": "ids|content",
+            "rvslots": "main",
+            "formatversion": "2",
+        }
+    )["query"]["pages"]
+    (revision,) = page["revisions"]
+    return revision["revid"], revision["slots"]["main"]["content"]
+
+
 def _persisted_births(client, person, expected):
     """Inspect fresh server reads, including exact reference cardinality."""
     properties, _ = client.vocabulary()
@@ -744,10 +760,15 @@ def test_fictional_write_query_roundtrip(
     kind_before_repeat = _kind(client, person)
 
     # Reopen all client-side state, then repeat every persistence boundary.
+    manifest = load_manifest()
+    mapping = _mapping_page(client, manifest.mapping_page)
     client = type(client)(client.config)
-    counts = bootstrap_instance(client, load_manifest(), log=lambda *_: None)
+    counts = bootstrap_instance(client, manifest, log=lambda *_: None)
     assert counts["created"] == counts["updated"] == 0
     assert counts["statements_added"] == 0
+    # The bootstrap sends the mapping page's text again, unchanged: the page
+    # gains no revision.
+    assert _mapping_page(client, manifest.mapping_page) == mapping
     for key in SOURCES:
         again = register_artifact(
             client,
