@@ -22,8 +22,8 @@ from yizkr.pipeline.source_context import SourceContext
 from yizkr.pipeline.transcribe import Transcription
 
 
-def request():
-    artifact = ArtifactRef.from_bytes(b"fictional family names")
+def request(document=b"fictional family names"):
+    artifact = ArtifactRef.from_bytes(document)
     batch = ClaimBatch.model_validate(
         {
             "extraction_run": {
@@ -199,3 +199,75 @@ def test_approval_cannot_bypass_missing_container_attribution(tmp_path):
             "source evidence: ambiguous or missing source scope" in app.reasons
             for app in projection.applications
         )
+
+
+class ProposalReads(ReviewStore):
+    """A review store that counts the proposal records it reads."""
+
+    reads = 0
+
+    def list_proposals(self, *args, **kwargs):
+        found = super().list_proposals(*args, **kwargs)
+        self.reads += len(found)
+        return found
+
+    def get_proposal(self, *args, **kwargs):
+        self.reads += 1
+        return super().get_proposal(*args, **kwargs)
+
+
+def test_unrelated_proposals_change_neither_the_review_nor_its_reads(
+    tmp_path,
+):
+    current = request()
+    with ProposalReads(tmp_path / "reviews.sqlite") as store:
+        approve_sheet(store, prepare_review(store, current))
+
+        def prepared():
+            store.reads = 0
+            review = prepare_review(store, current)
+            with store.pin_projection(
+                review.projection, list(review.mentions.values())
+            ):
+                pass
+            return review, store.reads
+
+        before, reads = prepared()
+        assert reads
+        registers = 0
+        # One other register's proposals, then ten times as many.
+        for count in (1, 10):
+            while registers < count:
+                other = request(b"fictional register %d" % registers)
+                approve_sheet(store, prepare_review(store, other))
+                registers += 1
+            assert len(store.list_proposals()) == 2 + 2 * count
+            assert prepared() == (before, reads)
+
+
+def test_a_retained_negative_is_prepared_when_a_request_omits_it(tmp_path):
+    def different(review):
+        keys = tuple(
+            MentionKey(
+                artifact_sha1=review.sources[0].artifact_sha1, local_id=key
+            )
+            for key in ("leopold", "klara")
+        )
+        return replace(
+            review,
+            proposals=(ReviewProposal(operation="different", mentions=keys),),
+        )
+
+    original = request()
+    with ReviewStore(tmp_path / "reviews.sqlite") as store:
+        first = prepare_review(store, different(original))
+        approve_sheet(store, first)
+        other = different(request(b"fictional unrelated register"))
+        approve_sheet(store, prepare_review(store, other))
+        (negative,) = first.proposals
+        omitted = prepare_review(store, replace(original, proposals=()))
+        assert omitted.proposals == (negative,)
+        assert omitted.projection.different == (negative.mentions,)
+        assert [app.status for app in omitted.projection.applications] == [
+            "applied"
+        ]

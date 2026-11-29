@@ -235,7 +235,7 @@ def prepare_review(
             blocker.reasons
         )
     # A new request cannot omit a retained negative scope.
-    for proposal in store.list_proposals():
+    for proposal in store.list_proposals(material.keys()):
         if set(proposal.mentions) <= material.keys():
             evidence = proposal.basis.get("evidence", {})
             store.propose(
@@ -262,9 +262,7 @@ def prepare_review(
             target=proposal.target,
             before=proposal.before,
         )
-    relevant = tuple(
-        p for p in store.list_proposals() if set(p.mentions) & material.keys()
-    )
+    relevant = tuple(store.list_proposals(material.keys()))
     bases = {
         p.id: _basis(p.mentions, material, p.basis.get("evidence", {}))
         for p in relevant

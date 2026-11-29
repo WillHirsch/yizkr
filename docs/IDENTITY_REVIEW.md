@@ -2,6 +2,8 @@
 
 `yizkr.pipeline.review_stages` prepares bounded identity proposals from saved batches and readings, records human decisions in an explicitly selected SQLite database, and projects the decisions applicable to current evidence. The database owns mention and decision IDs; it does not allocate entities, resolve graph assignments or write to Wikibase. Keep it with durable archive state and back it up after closing the store. Response caches and clustering maps are disposable independently of this database.
 
+The database records its format version in SQLite's `user_version`. Version 2 adds a lookup of proposals by mention, so preparing, projecting and pinning a review read only the proposals that touch its mentions, however many other sources the database holds. Opening a version-1 database, by any command (`project` included) or `ReviewStore`, upgrades it in place in one transaction that builds the lookup from the stored proposals and leaves every stored record unchanged; a database whose proposal revisions name different mentions is refused and left as it was. The upgrade is one-way: code that reads only version 1 refuses the upgraded database as an unsupported identity review format, so keep a copy before the first open if such code must still read it.
+
 ```mermaid
 flowchart LR
     products["Current batches and readings"] --> observe["Verify source correspondence"]

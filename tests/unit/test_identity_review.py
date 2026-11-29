@@ -1,7 +1,10 @@
 """Durable human review over fictional source occurrences and real SQLite."""
 
+import json
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from pathlib import Path
 from threading import Barrier
 
 import pytest
@@ -12,9 +15,13 @@ from yizkr.claims import (
     EntityRecord,
     ExtractionRunMetadata,
 )
+from yizkr.core.identity_assignments import record_json
 from yizkr.core.write_recovery import EntityBinding
 from yizkr.pipeline.identity_review import (
+    Decision,
     DecisionInput,
+    MentionRevision,
+    Proposal,
     ReviewRefused,
     ReviewStore,
 )
@@ -608,3 +615,251 @@ def test_ambiguous_occurrences_require_explicit_one_to_one_remapping(tmp_path):
                 time=WHEN,
             )
         assert observed(store, changed, text)[0] == mapped
+
+
+@pytest.mark.parametrize(
+    "acceptance", ["pin_projection", "decide_claims", "pin_application"]
+)
+def test_acceptance_refuses_only_a_new_proposal_about_a_projected_mention(
+    tmp_path, acceptance
+):
+    path = tmp_path / "review.sqlite"
+    with ReviewStore(path) as store:
+        mentions = observed(store)
+        current = mentions[:2]
+        item = proposal(store, "new_entity", current[:1])
+        decide(store, item)
+        projected = project(store, current, item)
+
+        def accept():
+            if acceptance == "decide_claims":
+                store.decide_claims([], projection=projected, mentions=current)
+                return
+            pin = (
+                store.pin_projection(projected, current)
+                if acceptance == "pin_projection"
+                else store.pin_application(projected, current, [])
+            )
+            with pin:
+                pass
+
+        with ReviewStore(path) as other:
+            proposal(other, "new_entity", mentions[2:3])
+            proposal(other, "different", mentions[2:])
+        accept()
+        with ReviewStore(path) as other:
+            proposal(other, "different", [mentions[1], mentions[3]])
+        with pytest.raises(ReviewRefused):
+            accept()
+
+
+def test_proposals_about_other_mentions_change_no_projection(tmp_path):
+    batch, text = reading()
+    with ReviewStore(tmp_path / "review.sqlite") as store:
+        mentions = observed(store, batch, text)
+        current = mentions[:3]
+        present = {mention.id for mention in current}
+        items = [
+            proposal(store, "new_entity", mentions[2:3]),
+            proposal(store, "same", mentions[:2]),
+            # Its second mention is absent, so it blocks the first's group.
+            proposal(store, "different", [mentions[1], mentions[3]]),
+            # Named in the bases, about no current mention.
+            proposal(store, "new_entity", mentions[3:]),
+        ]
+        for item in items:
+            decide(store, item)
+        before = project(store, current, *items)
+        assert {
+            app.proposal_id: app.status for app in before.applications
+        } == {
+            items[0].id: "applied",
+            items[1].id: "blocked",
+            items[2].id: "blocked",
+            items[3].id: "blocked",
+        }
+        assert before.new_entities == (mentions[2].id,)
+        for number in range(3):
+            _, other = reading(
+                artifact=ArtifactRef.from_bytes(
+                    b"fictional register %d" % number
+                )
+            )
+            unrelated = observed(store, batch, other)
+            for item in [
+                *(proposal(store, "new_entity", [m]) for m in unrelated),
+                proposal(store, "different", unrelated[:2]),
+            ]:
+                decide(store, item)
+        everything = store.list_proposals()
+        assert len(everything) == len(items) + 15
+        assert project(store, current, *items) == before
+        assert store.list_proposals(present, ids=[items[3].id]) == [
+            item
+            for item in everything
+            if present.intersection(item.mentions) or item.id == items[3].id
+        ]
+
+
+def test_projection_refuses_a_basis_for_an_unknown_proposal(tmp_path):
+    with ReviewStore(tmp_path / "review.sqlite") as store:
+        mentions = observed(store)
+        item = proposal(store, "new_entity", mentions[:1])
+        assert [
+            app.proposal_id
+            for app in project(store, mentions, item).applications
+        ] == [item.id]
+        with pytest.raises(ReviewRefused):
+            store.project(
+                mentions, bases={item.id: item.basis, "0" * 32: item.basis}
+            )
+
+
+# The schema a version-1 store was created with; opening a store also adds
+# the review sheet and claim tables where they are absent.
+VERSION_1 = (
+    "CREATE TABLE observations (artifact TEXT NOT NULL, "
+    "product TEXT NOT NULL, local_id TEXT NOT NULL, "
+    "mention TEXT NOT NULL, revision INTEGER NOT NULL, "
+    "anchor TEXT, data TEXT NOT NULL, "
+    "PRIMARY KEY(mention, revision), "
+    "UNIQUE(artifact, product, local_id))",
+    "CREATE INDEX observation_anchor ON observations(anchor)",
+    "CREATE TABLE proposals (id TEXT NOT NULL, "
+    "revision INTEGER NOT NULL, scope TEXT NOT NULL, "
+    "data TEXT NOT NULL, PRIMARY KEY(id, revision), "
+    "UNIQUE(scope, revision))",
+    "CREATE TABLE decisions (id TEXT NOT NULL, "
+    "revision INTEGER NOT NULL, proposal TEXT NOT NULL, "
+    "data TEXT NOT NULL, PRIMARY KEY(id, revision), "
+    "UNIQUE(proposal, revision))",
+    "PRAGMA user_version=1",
+)
+# Rows as a review store held them: two mentions of one source and an
+# approved assignment of the first.
+STORED = json.loads(
+    Path(__file__).with_name("review_records.json").read_text("utf-8")
+)
+STORED_MENTIONS = [
+    MentionRevision.model_validate_json(row) for row in STORED["mentions"]
+]
+STORED_DECISION = Decision.model_validate_json(STORED["decision"])
+
+
+def version_1_store(path, proposals):
+    """A version-1 store of the stored mentions and decision and of
+    `proposals`, each row in the encoding that version stored."""
+    db = sqlite3.connect(path)
+    for statement in VERSION_1:
+        db.execute(statement)
+    for row, mention in zip(STORED["mentions"], STORED_MENTIONS, strict=True):
+        observation = mention.observation
+        db.execute(
+            "INSERT INTO observations VALUES (?,?,?,?,?,?,?)",
+            (
+                observation.artifact,
+                observation.product_sha256,
+                observation.local_id,
+                mention.id,
+                mention.revision,
+                observation.correspondence_key,
+                row,
+            ),
+        )
+    for item in proposals:
+        db.execute(
+            "INSERT INTO proposals VALUES (?,?,?,?)",
+            (item.id, item.revision, f"scope of {item.id}", record_json(item)),
+        )
+    db.execute(
+        "INSERT INTO decisions VALUES (?,?,?,?)",
+        (
+            STORED_DECISION.id,
+            STORED_DECISION.revision,
+            STORED_DECISION.proposal.id,
+            STORED["decision"],
+        ),
+    )
+    db.commit()
+    db.close()
+
+
+def stored_rows(path):
+    """The format version and every stored record, read without the store."""
+    db = sqlite3.connect(path)
+    try:
+        return db.execute("PRAGMA user_version").fetchone()[0], {
+            table: db.execute(
+                f"SELECT * FROM {table} ORDER BY data"
+            ).fetchall()
+            for table in ("observations", "proposals", "decisions")
+        }
+    finally:
+        db.close()
+
+
+def unrelated_proposal(mention, **changes):
+    return Proposal(
+        id="5" * 32,
+        revision=1,
+        operation="new_entity",
+        mentions=(mention.id,),
+        mention_revisions=(mention.reference,),
+        basis={"evidence": "authored"},
+        origin={"method": "human-proposal"},
+        digest="6" * 64,
+    ).model_copy(update=changes)
+
+
+def test_a_version_1_store_gains_the_mention_lookup_and_keeps_its_records(
+    tmp_path,
+):
+    path = tmp_path / "review.sqlite"
+    first, second = STORED_MENTIONS
+    assigned = STORED_DECISION.proposal
+    new = unrelated_proposal(second)
+    revised = unrelated_proposal(
+        second,
+        revision=2,
+        basis={"evidence": "corrected source support"},
+        digest="7" * 64,
+    )
+    version_1_store(path, [assigned, new, revised])
+    version, records = stored_rows(path)
+    assert version == 1
+    with ReviewStore(path) as store:
+        assert store.list_proposals([first.id]) == [assigned]
+        assert store.list_proposals([second.id]) == [revised]
+        assert store.list_proposals(ids=[assigned.id]) == [assigned]
+        assert store.list_proposals() == [assigned, revised]
+        result = store.project(
+            STORED_MENTIONS,
+            bases={assigned.id: assigned.basis, revised.id: revised.basis},
+            current_targets={assigned.target.entity_id: assigned.target},
+        )
+        assert result.assignments == {first.id: assigned.target}
+        assert result.decision_revisions == (STORED_DECISION.reference,)
+    assert stored_rows(path) == (2, records)
+    upgraded = path.read_bytes()
+    with ReviewStore(path) as store:
+        assert store.list_proposals([second.id]) == [revised]
+    assert path.read_bytes() == upgraded
+
+
+def test_an_upgrade_refuses_proposal_revisions_about_other_mentions(tmp_path):
+    path = tmp_path / "review.sqlite"
+    first, second = STORED_MENTIONS
+    moved = unrelated_proposal(
+        second,
+        revision=2,
+        mentions=(first.id,),
+        mention_revisions=(first.reference,),
+        digest="7" * 64,
+    )
+    version_1_store(
+        path, [STORED_DECISION.proposal, unrelated_proposal(second), moved]
+    )
+    before = path.read_bytes()
+    with pytest.raises(ReviewRefused):
+        ReviewStore(path)
+    assert path.read_bytes() == before

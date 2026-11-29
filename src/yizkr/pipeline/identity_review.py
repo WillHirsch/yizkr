@@ -13,7 +13,7 @@ import json
 import sqlite3
 import uuid
 from collections import Counter, defaultdict
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Literal
@@ -114,7 +114,7 @@ class ReviewStore:
         try:
             with self._transaction():
                 version = self._db.execute("PRAGMA user_version").fetchone()[0]
-                if version not in (0, 1):
+                if version not in (0, 1, 2):
                     raise ReviewRefused("unsupported identity review format")
                 if version == 0:
                     if self._db.execute(
@@ -145,7 +145,12 @@ class ReviewStore:
                         "data TEXT NOT NULL, PRIMARY KEY(id, revision), "
                         "UNIQUE(proposal, revision))"
                     )
-                    self._db.execute("PRAGMA user_version=1")
+                # Version 2 adds the lookup by mention, built in this
+                # transaction when a version-1 store is opened: a one-way
+                # upgrade in place.
+                if version < 2:
+                    self._index_proposal_mentions()
+                    self._db.execute("PRAGMA user_version=2")
                 self._db.execute(
                     "CREATE TABLE IF NOT EXISTS review_sheets "
                     "(id TEXT PRIMARY KEY, data TEXT NOT NULL)"
@@ -164,6 +169,31 @@ class ReviewStore:
         except BaseException:
             self.close()
             raise
+
+    def _index_proposal_mentions(self) -> None:
+        """Add the lookup of proposals by mention, built from stored rows.
+
+        A proposal ID is reused only for the same scope, which includes its
+        mentions, so its revisions name the same mentions; a store whose
+        revisions disagree is refused rather than indexed by one of them.
+        The stored rows are read, never rewritten.
+        """
+        if self._db.execute(
+            "SELECT 1 FROM proposals GROUP BY id "
+            "HAVING COUNT(DISTINCT json_extract(data, '$.mentions')) != 1"
+        ).fetchone():
+            raise ReviewRefused(
+                "stored proposal revisions differ in their mentions"
+            )
+        self._db.execute(
+            "CREATE TABLE proposal_mentions (mention TEXT NOT NULL, "
+            "proposal TEXT NOT NULL, PRIMARY KEY(mention, proposal)) "
+            "WITHOUT ROWID"
+        )
+        self._db.execute(
+            "INSERT INTO proposal_mentions SELECT DISTINCT m.value, p.id "
+            "FROM proposals AS p, json_each(p.data, '$.mentions') AS m"
+        )
 
     def close(self) -> None:
         self._db.close()
@@ -422,14 +452,33 @@ class ReviewStore:
             raise ReviewRefused("unknown proposal revision")
         return Proposal.model_validate_json(row[0])
 
-    def list_proposals(self) -> list[Proposal]:
+    def list_proposals(
+        self,
+        mentions: Iterable[str] | None = None,
+        ids: Iterable[str] | None = None,
+    ) -> list[Proposal]:
+        """The latest revision of each proposal, in ID order.
+
+        Given `mentions` or `ids`, only the proposals touching one of those
+        mentions or named in `ids` are read, through the lookup by mention,
+        so proposals about other mentions add nothing to the read.
+        """
+        query = (
+            "SELECT data FROM proposals AS p WHERE revision="
+            "(SELECT MAX(revision) FROM proposals WHERE id=p.id)"
+        )
+        args: tuple[str, ...] = ()
+        if mentions is not None or ids is not None:
+            # Each list binds as one JSON parameter, however long it is.
+            query += (
+                " AND id IN (SELECT proposal FROM proposal_mentions "
+                "WHERE mention IN (SELECT value FROM json_each(?)) "
+                "UNION SELECT value FROM json_each(?))"
+            )
+            args = (_json(list(mentions or ())), _json(list(ids or ())))
         return [
             Proposal.model_validate_json(row[0])
-            for row in self._db.execute(
-                "SELECT data FROM proposals AS p WHERE revision="
-                "(SELECT MAX(revision) FROM proposals WHERE id=p.id) "
-                "ORDER BY id"
-            )
+            for row in self._db.execute(query + " ORDER BY id", args)
         ]
 
     def propose(
@@ -498,6 +547,11 @@ class ReviewStore:
                     _dump(proposal),
                 ),
             )
+            if prior is None:
+                self._db.executemany(
+                    "INSERT INTO proposal_mentions VALUES (?,?)",
+                    [(mention, proposal.id) for mention in ids],
+                )
             return proposal
 
     def get_decision(
@@ -808,11 +862,7 @@ class ReviewStore:
         for mention in mentions:
             self._verified(mention)
         present = {mention.id for mention in mentions}
-        relevant = {
-            proposal.id
-            for proposal in self.list_proposals()
-            if present.intersection(proposal.mentions)
-        }
+        relevant = {proposal.id for proposal in self.list_proposals(present)}
         if relevant != {
             application.proposal_id for application in projection.applications
         }:
@@ -853,16 +903,13 @@ class ReviewStore:
         blocked = blocked or {}
         applications: dict[str, Application] = {}
         usable: list[tuple[Proposal, Decision]] = []
-        proposals = {item.id: item for item in self.list_proposals()}
+        proposals = {
+            item.id: item for item in self.list_proposals(present, ids=bases)
+        }
         if set(bases) - proposals.keys():
             raise ReviewRefused("projection names an unknown proposal")
         unresolved_negative: set[str] = set()
-        relevant = [
-            item
-            for item in proposals.values()
-            if set(item.mentions) & present or item.id in bases
-        ]
-        for proposal in relevant:
+        for proposal in proposals.values():
             basis = bases.get(proposal.id)
             decision = self.get_decision(proposal.id)
             reasons = [
