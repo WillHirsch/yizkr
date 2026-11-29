@@ -214,17 +214,17 @@ Mean cost of one identity:
 
 | Size | Entities before | Server requests | Entity scans | Entity-scan requests | Immutable page reads | Item reads | Writes | Query-service queries | Review-store calls | Proposals read | Seconds |
 | --- | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
-| small | 203 | 1,239 | 11.0 | 68 | 481 | 7.0 | 11.0 | 14.0 | 85 | 32 | 1.27 |
-| medium | 1,203 | 4,570 | 9.5 | 210 | 1,856 | 14.4 | 11.3 | 10.5 | 108 | 230 | 5.60 |
-| large | 10,203 | 18,769 | 9.5 | 1,564 | 7,239 | 44.5 | 11.1 | 10.5 | 108 | 1,090 | 18.31 |
+| small | 203 | 1,239 | 11.0 | 68 | 481 | 7.0 | 11.0 | 14.0 | 85 | 19 | 1.27 |
+| medium | 1,203 | 4,570 | 9.5 | 210 | 1,856 | 14.4 | 11.3 | 10.5 | 108 | 36 | 5.60 |
+| large | 10,203 | 18,769 | 9.5 | 1,564 | 7,239 | 44.5 | 11.1 | 10.5 | 108 | 36 | 18.31 |
 
 Mean cost of one claim:
 
 | Size | Entities before | Server requests | Entity scans | Entity-scan requests | Immutable page reads | Item reads | Writes | Query-service queries | Review-store calls | Proposals read | Seconds |
 | --- | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
-| small | 203 | 1,248 | 13.0 | 104 | 494 | 8.0 | 10.0 | 0.0 | 66 | 26 | 0.86 |
-| medium | 1,203 | 2,800 | 8.0 | 241 | 1,117 | 7.5 | 7.0 | 0.0 | 52 | 94 | 2.31 |
-| large | 10,203 | 10,596 | 8.0 | 1,841 | 3,835 | 7.5 | 7.0 | 0.0 | 52 | 434 | 4.69 |
+| small | 203 | 1,248 | 13.0 | 104 | 494 | 8.0 | 10.0 | 0.0 | 66 | 17 | 0.86 |
+| medium | 1,203 | 2,800 | 8.0 | 241 | 1,117 | 7.5 | 7.0 | 0.0 | 52 | 17 | 2.31 |
+| large | 10,203 | 10,596 | 8.0 | 1,841 | 3,835 | 7.5 | 7.0 | 0.0 | 52 | 17 | 4.69 |
 
 The small size applies one claim per register and medium and large two, so a claim's share of each application's fixed scans halves from small to medium.
 
@@ -238,24 +238,25 @@ Each phase's requests per operation, as the mean over the size's operations, gro
 | Claim review         |   168 |    575 |  2,172 |
 | Claim application    | 1,080 |  5,026 | 19,020 |
 
-Immutable registry page reads dominate. Their two requests each are 78 and 80 per cent of the small and medium sizes' requests and 75 per cent of the large size's, where entity scans and revision reads take 15 per cent. Most are the chain replays and the generation page rereads that come with every registry call. A mean also hides that an operation's cost grows with what came before it. Fitted over the medium size's operations (to within 2 per cent of each, apart from 7 for the first claim review), each operation costs a fixed number of requests, a number more for each earlier creation (in these cohorts each creation's binding, authorization and assignment commit come together; an assignment to an earlier register's entity adds a commit alone, which costs each later identity application about ten more immutable page reads), and about 22 more requests per 1,000 entities for each of its entity scans:
+Immutable registry page reads dominate. Their two requests each are 78 and 80 per cent of the small and medium sizes' requests and 75 per cent of the large size's, where entity scans and revision reads take 15 per cent. Most are the chain replays and the generation page rereads that come with every registry call. A mean also hides that an operation's cost grows with what came before it. Fitted over the medium size's operations (to within 2 per cent of each, apart from 7 for the first claim review), each operation costs a fixed number of requests, a number more for each earlier creation (in these cohorts each creation's binding, authorization and assignment commit come together; an assignment to an earlier register's entity adds a commit alone, which costs each later identity application about ten more immutable page reads), and about 22 more requests per 1,000 entities for each of its entity scans. Each operation also reads the same number of proposal rows, whatever other registers' proposals the review store holds:
 
-| Operation | Entity scans | Requests at 1,203 entities, no earlier creation | More per earlier creation | More per 1,000 entities | Proposal rows read per stored proposal |
+| Operation | Entity scans | Requests at 1,203 entities, no earlier creation | More per earlier creation | More per 1,000 entities | Proposal rows read |
 | --- | --: | --: | --: | --: | --: |
 | Registration | 3 | 172 | 0 | 66 | 0 |
-| Identity review, two mentions | 3 | 165 | 93 | 66 | 9 |
-| Identity application, new entity | 8 | 1,367 | 579 | 176 | 17 |
-| Identity application, assignment | 8 | 575 | 554 | 176 | 17 |
-| Claim review, two claims | 2 | 197 | 58 | 44 | 7 |
-| Claim application, two claims | 14 | 1,406 | 557 | 308 | 10 |
+| Identity review, two mentions | 3 | 165 | 93 | 66 | 4 |
+| Identity application, new entity | 8 | 1,367 | 579 | 176 | 34 |
+| Identity application, assignment | 8 | 575 | 554 | 176 | 34 |
+| Claim review, two claims | 2 | 197 | 58 | 44 | 14 |
+| Claim application, two claims | 14 | 1,406 | 557 | 308 | 20 |
 
-The large size's operations, fitted the same way, give the same figures per earlier creation and per stored proposal to within 4 per cent, and fixed parts larger by about nine times the entity column's figure, for the 9,000 more entities they meet. A cohort's total therefore grows with the square of its creations, and every operation also grows with the entities it meets. The reads that grow:
+The large size's operations, fitted the same way, give the same figures per earlier creation to within 4 per cent and the same proposal rows read, and fixed parts larger by about nine times the entity column's figure, for the 9,000 more entities they meet. A cohort's total therefore grows with the square of its creations, and every operation also grows with the entities it meets. The reads that grow:
 
 - **With entity count:** every whole-instance scan: `WikiClient.iter_entities` called directly in `Registrar`'s instance read and `_admit_registration`; `source_bindings.source_owners`, called alone in `claim_review._authority` and through `unique_source_qids` in `_verify_source`, `apply_cohort_additions`, `identity_provenance._targets` and `assignment_writes._authority`; and `capture_graph_projection`'s two entity ID listings with the revision reads of every entity. The query service's revision index and roster return a row per entity or typed item, in one query each.
 - **With assignment-chain length:** `CreationRegistry.assignment_snapshot` replays every commit: it reads the commit's page and, for a creation commit, `verify_reviewed_creation` rereads the creation's binding and records, with generation page rereads between them. It runs once per identity review and claim review, ten times per identity application, and 3n + 5 times per application of n claims that need a write.
 - **With authorization count:** `CreationRegistry.reviewed_creation_authorizations` lists and reads every authorization, twice in each `capture_cohort_context` and once more in `authorize_reviewed_creation`; each capture reads the item of every bound creation; `matching_candidates` runs `block_candidates` once per source and earlier creation.
 - **With binding count:** `SourceIngestion._request` lists and reads every indexed binding, and prepares the review once more, on each prepare and apply call; `accept_reviewed_assignments` verifies every binding in `current_targets` and checks each approved creation against every target.
-- **With review-store size:** `ReviewStore.list_proposals` returns every stored proposal, and each review and application calls it 7 to 17 times.
+
+Review-store reads do not grow with the store. Each review and application calls `ReviewStore.list_proposals` 7 to 17 times, and each call reads, through the store's lookup by mention, only the proposals that touch the request's mentions.
 
 Records written:
 
@@ -279,7 +280,7 @@ Reading the code suggests that the reads below cover the whole graph, or its who
 - **`accept_reviewed_assignments` verifies every binding in `current_targets`, which `prepare_cohort_additions` fills with every indexed binding, and checks each approved creation against every target.** Confirmed. With the chain replays, which verify each creation commit's binding and reviewed creation again, an identity application calls `verify_binding` and `verify_reviewed_creation` about eleven more times for each earlier creation.
 - **`publish_cohort_assignment` runs once per accepted mention, replays the chain at its start and at each revalidation, scans every entity for source ownership (`identity_provenance._targets`) and creates one metadata item.** Corrected: it replays the chain six times (at its start, at its own revalidation and at four in `publish_identity_record`) and `_targets` scans every entity three times (before publication, after the metadata item's creation and at completion). Besides the metadata item it makes the two item edits and the alias receipt in the table above. With the capture and acceptance (`accept_reviewed_assignments` and its `append_assignments`), an identity application replays the chain ten times.
 - **`SourceIngestion._admit_registration` and `_verify_source` scan every entity for each registration and each later step.** Confirmed, and `Registrar` scans the whole instance once more per registration: three full scans per registration. `_verify_source` scans once per identity or claim review, twice per identity application and three times per claim application.
-- **`prepare_review` loads every stored proposal three times per call.** Confirmed. `SourceIngestion` prepares the review three times per identity review, five times per identity application, twice per claim review and three times per claim application, and pinning a projection or an application, or recording claim decisions, reads the proposals once or twice more: 9, 17, 7 and 10 full reads per operation.
+- **`prepare_review` loads every stored proposal three times per call.** Corrected: it lists proposals three times per call, and each listing reads, through the store's lookup by mention, only the proposals that touch the request's mentions. `SourceIngestion` prepares the review three times per identity review, five times per identity application, twice per claim review and three times per claim application, and pinning a projection or an application, or recording claim decisions, lists them once or twice more: 9, 17, 7 and 10 listings per operation, none of which reads another register's proposals.
 - **Each read of an immutable registry page is two API requests (`WikiClient.immutable_page`), and most registry calls reread the generation page.** Confirmed: generation rereads are 35 to 48 per cent of each operation's immutable page reads at the medium size.
 
 Not listed: each protected operation sends four to six requests to the server's mutation guard (begin, inspect, end and `assert_active`), and each retained-code check (`require_retained_code`) is a request: two per registration, seven per new entity's application, five per assignment's and 4n + 3 per application of n claims.
