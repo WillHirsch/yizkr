@@ -20,12 +20,16 @@ write of its claims, whose captions may take them as their subject
 
 The component takes no driver. It is built from the run's prepared
 containers (yizkr.pipeline.container_lifecycle), the artifact type, the
-command an artifact's description names, and providers of what a run
-replaces after it is built: the wiki client, which a reset drops with its
-voided login; the never-ingest list, which discovery replaces with one
-that also names the images a deck's globs name; the run directory, which
-each invocation opens anew; and the log. Each provider is asked when a
-registration needs it. Registration raises the registrar's own errors.
+command an artifact's description names, providers of what a run
+replaces after it is built, and a log. The providers give the wiki
+client, which a reset drops with its voided login; the never-ingest list,
+which discovery replaces with one that also names the images a deck's
+globs name; and the run directory, which each invocation opens anew. Each
+provider is asked when a registration needs it. The log takes each line
+registration logs (the driver forwards it to its own log, as that then
+stands). Registration raises no error of the driver's: what the
+registrar, the container preparation and the wiki client raise passes
+through.
 """
 
 from __future__ import annotations
