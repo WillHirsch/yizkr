@@ -34,6 +34,7 @@ import pytest
 import yaml
 
 from tests.fixtures import example_universe as u
+from tests.fixtures import renamed_pdfs
 from tests.fixtures.document_processing import IsolatedDriver
 from tests.fixtures.real_time import real_time_uses
 from tests.fixtures.records import record_answer
@@ -4029,6 +4030,40 @@ class TestRecheck:
             for alert in alerts
             if alert["check"] == "transcription-check"
         ] == [(sha1_of("extract.pdf")[:12], "pages-extra")]
+
+    @pytest.mark.parametrize(
+        "pages, failures",
+        [(1, ["pages-missing"]), (3, []), (4, ["pages-extra"])],
+    )
+    def test_a_pdf_under_an_image_name_is_judged_as_a_pdf(
+        self, tmp_path, monkeypatch, pages, failures
+    ):
+        """A PDF saved as a PNG is judged as the run judges it, as the PDF
+        it is: its record gives exactly its three pages."""
+        state = tmp_path / "state"
+        name = renamed_pdfs.NAME
+        directory = a_recorded_document(
+            state,
+            name,
+            text=renamed_pdfs.NATURALISATION[0],
+            engine="llm-vision:fake-model",
+        )
+        (state.parent / "docs").mkdir()
+        renamed_pdfs.write(state.parent / "docs" / name)
+        read = Transcription.from_record(
+            parse_record(renamed_pdfs.record(pages)),
+            artifact=ArtifactRef(sha1=sha1_of(name)),
+            language="en",
+            engine="llm-vision:fake-model",
+        )
+        (directory / "transcription.json").write_text(read.model_dump_json())
+        renamed_pdfs.fake_poppler(tmp_path / "bin", monkeypatch, pages=3)
+        alerts = recheck(state, load_config())
+        assert [
+            (alert["subject"], alert["failure"])
+            for alert in alerts
+            if alert["check"] == "transcription-check"
+        ] == [(sha1_of(name)[:12], failure) for failure in failures]
 
     def test_a_document_the_checks_cannot_read_stops_no_other(self, tmp_path):
         state = tmp_path / "state"

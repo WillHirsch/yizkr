@@ -258,8 +258,11 @@ def preflight_vision_transcription(
     which: Callable[[str], str | None] | None = None,
 ) -> None:
     """Check the host once, before a run transcribes any of
-    `media_paths` by vision: a PDF among them needs the PDF renderer."""
-    if any(Path(path).suffix.lower() == ".pdf" for path in media_paths):
+    `media_paths` by vision: a PDF among them needs the PDF renderer. A
+    PDF is known as the transcription check knows it (`is_pdf`), by its
+    content as well as its suffix, reading at most a file's first 1024
+    bytes: a PDF saved under an image name needs the renderer too."""
+    if any(is_pdf(Path(path)) for path in media_paths):
         require_pdf_renderer(which)
 
 

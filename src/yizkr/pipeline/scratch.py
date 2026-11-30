@@ -1389,16 +1389,16 @@ class ScratchDriver:
     def _preflight_documents(self, docs: Sequence[DocumentRun]) -> None:
         """The PDF renderer, when the corpus holds a PDF (the vision
         engine reads one through it, and the transcription check counts
-        its pages with it)."""
+        its pages with it). A document is a PDF by its content as well as
+        its suffix, whatever its kind (`preflight_vision_transcription`),
+        so a PDF saved under an image name needs the renderer too."""
         from yizkr.pipeline.transcribe import (
             MissingPrerequisite,
             preflight_vision_transcription,
         )
 
         try:
-            preflight_vision_transcription(
-                doc.source for doc in docs if doc.kind == PDF
-            )
+            preflight_vision_transcription(doc.source for doc in docs)
         except MissingPrerequisite as exc:
             raise PreflightFailed([str(exc)]) from None
 
