@@ -46,10 +46,13 @@ file, which the site links to. It holds:
 * Sebastian's birth as the certificate gives it twice, on its first page
   and on its back, each with an excerpt of its own (docs/MODELING.md,
   "Reference pattern");
-* Gustav's official name as the naturalisation gives it, at the rank a
-  curator prefers it, his nickname as a curator states it from the tree,
-  with no run, and a batch write's process record projected onto the run
-  item of the extract's readings: a record that does not say whether it is
+* Gustav's official name as the naturalisation gives it, which a curator
+  then prefers, changing its rank; his nickname as a curator states it
+  from the tree, with no run, as the booklet gives it on its page 6,
+  printed 4, read from a page fragment of the booklet, and as the letter's
+  image gives it at a region of the image; and, on the run item of the
+  extract's readings, the statements of a batch write's process record
+  that the site reads: a record that does not say whether it is
   unratified, with its extraction's model and start (docs/RUN_PROVENANCE.md,
   "Recorded facts");
 * people whose births are years before or after the privacy check's
@@ -113,6 +116,7 @@ from yizkr.core.provenance import (
     StageProvenance,
     record_digest,
 )
+from yizkr.core.write_recovery import write_existing
 from yizkr.disagreement import (
     CONTAINMENT,
     FETCH,
@@ -1103,17 +1107,31 @@ def write_homonyms(f: Fixture) -> None:
 # -- each value's provenance -------------------------------------------------
 #
 # Gustav's official name as the naturalisation gives it, which a curator
-# marks preferred, and his nickname as a curator states it from the tree,
-# with no run. Neither property is compared or dated, so the disagreement
+# prefers once it is written, changing its rank (prefer_official_name), and
+# his nickname: as a curator states it from the tree, with no run; as the
+# booklet gives it on its page 6, printed as page 4, read from a page
+# fragment of the booklet; and as the letter's image gives it, at a region
+# of the image. Neither property is compared or dated, so the disagreement
 # report and the timeline do not change. The extract's readings cite a run
-# item onto which a batch write's process record is projected, as
-# run_statements projects one (docs/RUN_PROVENANCE.md, "Recorded facts"):
-# the record does not say whether it is unratified, and its extraction
-# stage records its model and start, its write stage neither. Every other
-# run item of the fixture states its kind alone.
+# item that holds the statements of a batch write's process record that
+# the site reads, written here in the shapes run_statements projects them
+# (docs/RUN_PROVENANCE.md, "Recorded facts"): run_statements' guarded
+# update needs a deployment generation, which a stack that already holds
+# the production-query fixture cannot establish. The record does not say
+# whether it is unratified, and its extraction stage records its model and
+# start, its write stage neither. Every other run item of the fixture
+# states only its `instance of`.
 
 NAMED = said("gustav-loebig", "official_name", "naturalisation-1952")
 NICKNAMED = said("gustav-loebig", "nickname", "family-tree-1984")
+GUSTL = said("gustav-loebig", "nickname", "family-booklet-2011")
+GUSTL_IN_IMAGE = said("gustav-loebig", "nickname", IMAGE)
+# the booklet's page 6, which sets the letter's image, as a page fragment
+# of the booklet, labelled as the registrar labels one
+ON_PAGE = dict(CAPTION.qualifiers)["page_number"]
+BOOKLET_PAGE = named(f"{UNIVERSE[SOURCES['booklet']].title}, page {ON_PAGE}")
+# where on the letter's image it names Gustav, as a percentage box
+REGION = "10%,30%,60%,8%"
 MODEL = "example-model"
 EXTRACTED = datetime(2026, 10, 6, 9, 0, tzinfo=UTC)
 BATCH_WRITE = ProcessRecord(
@@ -1139,7 +1157,6 @@ def write_provenance(f: Fixture) -> None:
         text(NAMED.value),
         "naturalisation",
         excerpt=NAMED.excerpt,
-        rank=PREFERRED,
     )
     f.curated(
         "gustav",
@@ -1149,6 +1166,48 @@ def write_provenance(f: Fixture) -> None:
         excerpt=NICKNAMED.excerpt,
         language=language("tree"),
     )
+    # the booklet's page, whose kind and `part of` cite the booklet as the
+    # registrar writes them; the site builds no page for a fragment, so it
+    # is not among the fixture's sources, each of which has one
+    f.make("booklet page", BOOKLET_PAGE, "source")
+    f.state(
+        "booklet page", "instance_of", f.vocab("artifact_fragment"), "booklet"
+    )
+    f.state(
+        "booklet page",
+        "part_of",
+        f.item("booklet"),
+        "booklet",
+        qualifiers=(("page_number", string(ON_PAGE)),),
+    )
+    # a reading of the fragment cites the run of its whole
+    f.state(
+        "gustav",
+        "nickname",
+        text(GUSTL.value),
+        "booklet page",
+        run_only="booklet",
+        page=ON_PAGE,
+        printed=PRINTED,
+        excerpt=GUSTL.excerpt,
+    )
+    # the image's block, with the region of the image it cites
+    pictured = UNIVERSE[IMAGE].lang
+    region = f.block(
+        "image", excerpt=GUSTL_IN_IMAGE.excerpt, language=pictured
+    )
+    region.add(
+        String(
+            prop_nr=f.properties["relative_position_within_image"],
+            value=REGION,
+        )
+    )
+    f.state(
+        "gustav",
+        "nickname",
+        text(GUSTL_IN_IMAGE.value, pictured),
+        run_only="image",
+    ).references.add(region)
     run = f"run of {PROJECTED}"
     assert run in f.run_keys
     projected = [
@@ -1182,6 +1241,15 @@ def write_provenance(f: Fixture) -> None:
             )
         )
         statement.references.add(record)
+
+
+def prefer_official_name(f: Fixture) -> None:
+    """A curator's preference for Gustav's official name, given once the
+    reading is written, as a curator changes a statement's rank."""
+    item = f.client.wbi.item.get(f.qids["gustav"])
+    (name,) = item.claims.get(f.properties["official_name"])
+    name.rank = PREFERRED
+    write_existing(item, summary=f.summary)
 
 
 # the fixture's items with person evidence, which the site lists and the
@@ -1280,6 +1348,7 @@ def write_fixture(client) -> Fixture:
     write_homonyms(f)
     write_provenance(f)
     f.write()
+    prefer_official_name(f)
     merge_duplicate(f)
     return f
 
@@ -1381,8 +1450,9 @@ def stated_at(site: Site, source: str, excerpt: str | None = None) -> str:
 
 def run_of(site: Site, source: str) -> str:
     """What a person page says of the run item that the readings of
-    `source` cite: the projected batch write's record for the extract's,
-    and for every other the kind alone that it states."""
+    `source` cite: the batch write's record for the extract's, and for
+    every other that it records no model and no start, since it states
+    only its `instance of`."""
     qid = site.graph.qids[f"run of {source}"]
     unsaid = "its record does not say whether it is unratified"
     if source == PROJECTED:
@@ -2026,7 +2096,7 @@ def test_a_person_page_shows_each_values_sources_runs_and_rank(site):
     # in the wiki and described from that item's own statements: the
     # extract's, which holds the batch write's record, with its unknown
     # unratified state and its extraction's model and day, and the
-    # naturalisation's, which states its kind alone
+    # naturalisation's, which states only its `instance of`
     wiki = site.graph.client.config.wikibase_url
     values = described(site.person("gustav"))
     for source, birth in BIRTHS.items():
@@ -2045,8 +2115,8 @@ def test_a_person_page_shows_each_values_sources_runs_and_rank(site):
         run = site.graph.qids[f"run of {source}"]
         assert f'<a href="{wiki}/wiki/Item:{run}">{run}</a>' in process
 
-    # a rank a curator gives a machine reading shows beside it, and leaves
-    # its run as it reads on any other value
+    # the rank a curator changes on a machine reading shows beside it, and
+    # leaves its run as it reads on any other value
     (official,) = values["official name"]
     assert visible(official) == (
         f"{NAMED.value} preferred rank"
@@ -2055,15 +2125,53 @@ def test_a_person_page_shows_each_values_sources_runs_and_rank(site):
     assert f'{NAMED.value} <span class="rank">preferred rank</span>' in (
         official
     )
-    # a curator's statement, which cites no run: its source, and "curator"
-    (nickname,) = values["nickname"]
-    assert visible(nickname) == (
-        f"{NICKNAMED.value}{stated_at(site, 'tree', NICKNAMED.excerpt)}curator"
+
+    # Gustav's nicknames: a curator's statement, which cites no run, with
+    # its source and "curator"; the booklet's, read from a page fragment
+    # named under the booklet, with the page, printed page and excerpt
+    # written; and the image's, with the region of the image
+    label = {
+        key: MANIFEST.properties[key].label
+        for key in (
+            "page_number",
+            "printed_page_number",
+            "relative_position_within_image",
+        )
+    }
+    nicknames = values["nickname"]
+    assert shown(nicknames) == sorted(
+        [
+            f"{NICKNAMED.value}"
+            f"{stated_at(site, 'tree', NICKNAMED.excerpt)}curator",
+            f"{GUSTL.value}{site.label('booklet')}, fragment: "
+            f"{BOOKLET_PAGE}; {label['page_number']}: {ON_PAGE}; "
+            f"{label['printed_page_number']}: {PRINTED}: {GUSTL.excerpt}"
+            + run_of(site, "booklet"),
+            f"{GUSTL_IN_IMAGE.value}{site.label('image')}, "
+            f"{label['relative_position_within_image']}: {REGION}: "
+            f"{GUSTL_IN_IMAGE.excerpt}" + run_of(site, "booklet"),
+        ]
     )
+    (paged,) = [e for e in nicknames if BOOKLET_PAGE in visible(e)]
+    assert site.cited("booklet") in paged
+    assert f"artifacts/{site.graph.qids['booklet page']}.html" not in paged
+    (pictured,) = [e for e in nicknames if REGION in visible(e)]
+    assert site.cited("image") in pictured
+
+    # one statement the certificate states on its first page and on its
+    # back: a block for each, and its one run once
+    (born,) = described(site.person("sebastian"))["date of birth"]
+    blocks = re.findall(r'<span class="source">(.*?)</span>', born)
+    assert sorted(map(visible, blocks)) == sorted(
+        f"{site.label('certificate')}, {label['page_number']}: {page}: {words}"
+        for page, words in (("1", FRONT.excerpt), BACK)
+    )
+    (process,) = re.findall(r'<span class="process">(.*?)</span>', born)
+    assert visible(process) == run_of(site, "certificate")
 
     # the run-item reader gives what the query service holds of the
-    # projected record, and nothing for a run item that states its kind
-    # alone
+    # projected record, and nothing for a run item that states only its
+    # `instance of`
     runs = SiteBuilder(site.graph.client.config, site.out).query_run_items()
     projected = runs[site.graph.qids[f"run of {PROJECTED}"]]
     assert projected.kinds == {BATCH_WRITE.kind}
