@@ -1079,8 +1079,10 @@ def view_hashes(runs: Scratch, run: Path) -> dict[str, tuple]:
 
 # Why a field is set aside when a run made again over the same folder from
 # the cache is held to the first byte for byte: the field records when its
-# file was made, or by which run. Any other difference is a fault of
-# determinism.
+# file was made, or by which run; or, in a batch and among the fields
+# document_state.BATCH_VOLATILE names, it digests the document's
+# transcription, which records when that was made (TRANSCRIPTION_MADE). Any
+# other difference is a fault of determinism.
 WHEN = "records when the file was made"
 BY_WHICH_RUN = "records by which run the file was made"
 # The batch records a digest of the document's transcription as a whole
@@ -1365,8 +1367,10 @@ class TestReuse:
         the cache, writes each document's files and the clustering stage's
         outputs byte for byte as the first run wrote them, but for the
         fields SET_ASIDE names in each kind of file, which record when the
-        file was made or by which run. Those set aside in a batch are among
-        the fields BATCH_VOLATILE leaves out of a batch's content."""
+        file was made or by which run, or in a batch digest the document's
+        transcription, whose times differ. Those set aside in a batch are
+        among the fields BATCH_VOLATILE leaves out of a batch's content, and
+        in each run the batch's digest is of that run's transcription."""
         first, second = remade
         was = runs.views(first)
         compared: set[Path] = set()
@@ -1383,13 +1387,16 @@ class TestReuse:
                 compared.add(doc.dir / relative)
             assert set(doc.views) <= compared, name
             if doc.transcription.exists():
-                # the batch's digest of the transcription is of the
-                # transcription whole, its times included
-                batch = json.loads(files[doc.batch.name])
-                provenance = batch["extraction_run"]["provenance"]
-                assert provenance["metadata"]["dependencies"][
-                    "transcription_sha256"
-                ] == content_hash(json.loads(files[doc.transcription.name]))
+                # in each run, the batch's digest of the transcription is of
+                # that run's transcription whole, its times included
+                for held in (before, files):
+                    batch = json.loads(held[doc.batch.name])
+                    provenance = batch["extraction_run"]["provenance"]
+                    assert provenance["metadata"]["dependencies"][
+                        "transcription_sha256"
+                    ] == content_hash(
+                        json.loads(held[doc.transcription.name])
+                    ), name
         assert all(
             any(
                 field == volatile or field.startswith(volatile + ".")
