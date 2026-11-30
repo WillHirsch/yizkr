@@ -1,7 +1,8 @@
 """A driver's slide-vision selection, held without a driver: the request
 each document's reading takes, the selection's fit to the documents found,
-the run manifest's record of it, the check of a saved slide reading, and
-the render workspace it is given."""
+the run manifest's record of it, the check of a saved slide reading, the
+render workspace it is given, and the estimate's workspace, which leaves
+the saved one as it is."""
 
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ from yizkr.claims import ArtifactRef
 from yizkr.core.corpus import ExclusionList
 from yizkr.pipeline.container_lifecycle import ContainerPreparations
 from yizkr.pipeline.document_state import DocumentRun
+from yizkr.pipeline.estimate import TemporarySlideWorkspace
 from yizkr.pipeline.media_stages import MediaReadRequest, read_media
 from yizkr.pipeline.rundir import ScratchRefused
 from yizkr.pipeline.slide_reading import SlideVisionSelection
@@ -147,19 +149,28 @@ def test_a_correction_takes_precedence_unless_its_directory_is_set_aside(
     assert lines == []
 
 
-@pytest.mark.parametrize("kind", ["absent", "text"])
+@pytest.mark.parametrize("kind", ["absent", "text", "unreadable"])
 def test_a_selection_that_does_not_fit_the_documents_is_refused(
     tmp_path, kind
 ):
     deck = document(tmp_path)
-    selected = document(tmp_path, "a-letter.txt") if kind == "text" else deck
-    owner = selected.sha1 if kind == "text" else "0" * 40
+    found, owner = [deck], "0" * 40
+    if kind == "text":
+        letter = document(tmp_path, "a-letter.txt")
+        found, owner = [deck, letter], letter.sha1
+    elif kind == "unreadable":
+        # a selected deck whose state.json cannot be read
+        deck.dir.mkdir(parents=True)
+        deck.state_path.write_text("{not json")
+        unread = DocumentRun(deck.source, deck.dir.parent)
+        assert unread.unreadable is not None
+        found, owner = [unread], unread.sha1
     vision = SlideVision({owner: SlideVisionSelection((1,))}, containers())
     with pytest.raises(ScratchRefused):
-        vision.validate([deck, selected], lambda *args: None)
+        vision.validate(found, lambda *args: None)
     if kind == "text":
         with pytest.raises(ScratchRefused):
-            vision.request(selected)
+            vision.request(found[-1])
 
 
 def test_an_unreadable_unrelated_source_is_left_to_its_own_stages(tmp_path):
@@ -183,7 +194,9 @@ def test_the_manifest_records_each_selection_by_its_owner_in_order():
     assert SlideVision(None, containers()).configuration() == {}
 
 
-def test_the_workspace_given_is_where_slides_are_observed_and_read(tmp_path):
+def test_the_workspace_given_is_asked_for_observation_and_holds_the_reading(
+    tmp_path,
+):
     doc = document(
         tmp_path, data=slides.layout_presentation(arrangement="simple")
     )
@@ -204,6 +217,40 @@ def test_the_workspace_given_is_where_slides_are_observed_and_read(tmp_path):
     with explicit.reading(doc) as reading:
         assert reading.directory == workspace.directory
     assert workspace.asked[-1] == ("reading", True)
+
+
+@pytest.mark.parametrize("fresh", [False, True], ids=["standing", "fresh"])
+def test_the_estimate_observes_and_reads_without_changing_the_saved_workspace(
+    tmp_path, fresh
+):
+    doc = document(tmp_path)
+    saved = doc.dir / "slide-render-workspace"
+    saved.mkdir(parents=True)
+    (saved / "slide-renders.json").write_text("saved renders")
+    workspace = TemporarySlideWorkspace(lambda _doc: fresh)
+    # a standing directory's renders are observed where they are; a
+    # document the run starts afresh has none to observe
+    with workspace.observed(doc, lambda: True) as observed:
+        assert (observed == saved) is not fresh
+        assert [path.name for path in observed.iterdir()] == (
+            [] if fresh else ["slide-renders.json"]
+        )
+    # a reading renders in a copy of the standing renders, or in an empty
+    # workspace, kept only while the reading lasts
+    with workspace.reading(doc, lambda: True) as reading:
+        assert reading != saved
+        assert (reading / "slide-renders.json").exists() is not fresh
+        reading.mkdir(parents=True, exist_ok=True)
+        (reading / "slide-renders.json").write_text("renders made again")
+    assert not reading.exists()
+    assert [path.name for path in saved.iterdir()] == ["slide-renders.json"]
+    assert (saved / "slide-renders.json").read_text() == "saved renders"
+    # a selection that picks no slide needs no workspace of its own
+    with (
+        workspace.observed(doc, lambda: False) as observed,
+        workspace.reading(doc, lambda: False) as reading,
+    ):
+        assert observed == reading == saved
 
 
 @pytest.mark.parametrize("operation", ["dependencies", "reading_failure"])

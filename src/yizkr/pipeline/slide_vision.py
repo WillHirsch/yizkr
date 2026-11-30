@@ -16,8 +16,12 @@ a run renders, observes and checks them in the document's own
 `slide-render-workspace/` directory, and the call estimate
 (yizkr.pipeline.estimate) gives a workspace of its own, which keeps
 rendering out of the run's directories. Neither class takes a driver, and
-the driver decides when each operation runs. A refusal is a
-ScratchRefused, as the driver's own are.
+the driver decides when each operation runs. The refusal of a selection
+that does not fit a document, or of selected inputs or a saved reading
+that cannot be inspected, is a ScratchRefused, as the driver's own are. A
+selection keyed by anything but a SHA-1 or holding anything but
+SlideVisionSelection values, and a render product that restoration finds
+missing or stale, raise ValueError.
 """
 
 from __future__ import annotations

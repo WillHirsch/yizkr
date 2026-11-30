@@ -610,10 +610,11 @@ class TemporarySlideWorkspace(RenderWorkspace):
 class Estimator(ScratchDriver):
     """Plans an invocation of a scratch run as the driver would, and
     counts its calls without making any (the module docstring says how).
-    It takes the driver's options. It neither holds nor writes the runs
+    It takes the driver's options but `slide_workspace`, which it sets
+    itself: a deck's selected slides are rendered in temporary workspaces
+    (TemporarySlideWorkspace). It neither holds nor writes the runs
     directory, the run or the cache, and runs no stage's side of the
-    driver: no event, view, state or record is written. A deck's selected
-    slides are rendered in temporary workspaces (TemporarySlideWorkspace)."""
+    driver: no event, view, state or record is written."""
 
     def __init__(self, folder: Path, run_dir: Path, **options: Any) -> None:
         super().__init__(
