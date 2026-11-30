@@ -196,6 +196,7 @@ from yizkr.pipeline.document_state import (
     _write_view,
     discover_documents,
     route_transcription,
+    set_aside_reason,
     validate_source_owners,
 )
 from yizkr.pipeline.run_resources import (
@@ -222,6 +223,7 @@ from yizkr.pipeline.rundir import (
     ModelAliasRefused,
     RunDir,
     RunSettingsConflict,
+    ScratchRefused,
     code_version,
     exclusions_record,
     fold_control,
@@ -230,10 +232,8 @@ from yizkr.pipeline.rundir import (
     summarise,
 )
 from yizkr.pipeline.rundir import FAILED as STAGE_FAILED
-from yizkr.pipeline.slide_reading import (
-    SlideVisionRequest,
-    SlideVisionSelection,
-)
+from yizkr.pipeline.slide_reading import SlideVisionSelection
+from yizkr.pipeline.slide_vision import RenderWorkspace, SlideVision
 from yizkr.pipeline.stage_planning import (
     DOCUMENT_STAGES,
     MODEL_ROLES,
@@ -431,11 +431,6 @@ KEPT_STATE: Callable[[Path | None], bool] | None = _instance_is_kept
 
 
 # -- refusals -----------------------------------------------------------------
-
-
-class ScratchRefused(RuntimeError):
-    """The driver will not start, or go on: what the message names has to
-    change first. Nothing was dispatched for it."""
 
 
 class PreflightFailed(ScratchRefused):
@@ -865,9 +860,12 @@ class ScratchDriver:
     fails, and the run records its engine as BORROWED, with no model of its
     own; without a `cache_dir`, their calls go through no cache. `min_free`
     is the free space, in bytes, the preflight asks for. `clock`, `sleep` and
-    `poll` serve the waits (for a resume, and for the subscription); the
-    remaining options configure document processing. A scratch run keeps its
-    settings."""
+    `poll` serve the waits (for a resume, and for the subscription).
+    `slide_vision` selects the slides of a deck to read by vision
+    (slide_vision.SlideVision), and `slide_workspace` is where they are
+    rendered: each document's own `slide-render-workspace/` unless another
+    RenderWorkspace is given. The remaining options configure document
+    processing. A scratch run keeps its settings."""
 
     # the command an artifact's description says ingested it
     command = "yizkr scratch run"
@@ -897,6 +895,7 @@ class ScratchDriver:
         env_file: Path | None = None,
         exclusions: ExclusionList | None = None,
         slide_vision: Mapping[str, SlideVisionSelection] | None = None,
+        slide_workspace: RenderWorkspace | None = None,
         refresh: Collection[str] = (),
         epochs: Mapping[str, int] | None = None,
         cancellation: Cancellation | None = None,
@@ -925,13 +924,10 @@ class ScratchDriver:
         # driver, and the never-ingest predicate, which reads the list
         # above as it stands at each call (_gather_embedded replaces it)
         self.containers = ContainerPreparations(lambda: self.exclusions)
-        self.slide_vision = dict(slide_vision or {})
-        for owner, selection in self.slide_vision.items():
-            ArtifactRef(sha1=owner)
-            if not isinstance(selection, SlideVisionSelection):
-                raise ValueError(
-                    "slide vision needs SlideVisionSelection values"
-                )
+        # the selected slides of each deck, rendered in the workspace given
+        self.slide_vision = SlideVision(
+            slide_vision, self.containers, slide_workspace
+        )
         self.state_dir = run_dir
         self.rundir = RunDir(run_dir)
         self.cache_dir = cache_dir
@@ -1072,33 +1068,7 @@ class ScratchDriver:
         self._planned_kinds = {
             doc.kind for doc in docs if doc.unreadable is None
         }
-        if not self.slide_vision:
-            return
-        selected = set(self.slide_vision)
-        for doc in docs:
-            try:
-                owner = doc.sha1
-            except OSError:
-                # An unreadable unrelated source still fails only its own
-                # stages. A requested owner absent from the eligible set is
-                # refused below, rather than silently ignored.
-                continue
-            if owner not in self.slide_vision:
-                continue
-            if doc.unreadable is not None or doc.kind != "presentation":
-                raise ScratchRefused(
-                    "slide vision selects an unreadable or non-PPTX source"
-                )
-            if self._slide_vision_request(doc) is None:
-                self.log(
-                    f"  {owner[:12]}: curator correction takes precedence "
-                    "over the configured slide vision selection"
-                )
-            selected.discard(owner)
-        if selected:
-            raise ScratchRefused(
-                "slide vision selects sources absent from the eligible corpus"
-            )
+        self.slide_vision.validate(docs, self.log)
 
     def _preflight_roles(self, past: bool = False) -> tuple[str, ...]:
         """Model roles in the declared document and corpus stages in range:
@@ -1439,6 +1409,7 @@ class ScratchDriver:
     ) -> dict[str, Any]:
         """What the invocation records in run.json (docs/RUN_MANIFEST.md):
         settings and hashes, never a prompt or a document's content."""
+        slide_vision = self.slide_vision.configuration()
         return {
             "run_id": self.run_id,
             "mode": MODE,
@@ -1463,18 +1434,7 @@ class ScratchDriver:
                 "refresh": list(self.refresh),
                 "epochs": dict(sorted(self.epochs.items())),
                 "chunk_concurrency": self.chunk_concurrency,
-                **(
-                    {
-                        "slide_vision": {
-                            owner: selection.configuration()
-                            for owner, selection in sorted(
-                                self.slide_vision.items()
-                            )
-                        }
-                    }
-                    if self.slide_vision
-                    else {}
-                ),
+                **({"slide_vision": slide_vision} if slide_vision else {}),
             },
             "documents": [
                 {
@@ -1625,17 +1585,9 @@ class ScratchDriver:
         if doc.dir in self._prepared:
             return
         doc.state.error = None
-        if doc.state.content_sha1 and doc.state.content_sha1 != doc.sha1:
-            self._set_aside(doc, "content changed")
-        elif doc.unrecorded:
-            self._set_aside(
-                doc,
-                "no derivations.json records what the files in its "
-                "directory were derived from"
-                if not doc.derivations.path.exists()
-                else "no state.json records the artifact the files in its "
-                "directory were made for",
-            )
+        why = set_aside_reason(doc)
+        if why is not None:
+            self._set_aside(doc, why)
         doc.dir.mkdir(parents=True, exist_ok=True)
         doc.derivations.begin()
         doc.state.content_sha1 = doc.sha1
@@ -2736,11 +2688,9 @@ class ScratchDriver:
                     configuration["preparation"] = preparation_dependencies(
                         prepared
                     )
-                selection = self._slide_vision_request(doc)
-                if selection is not None:
-                    configuration["slide_vision"] = (
-                        self._slide_vision_dependencies(doc, selection)
-                    )
+                slide_vision = self.slide_vision.dependencies(doc)
+                if slide_vision is not None:
+                    configuration["slide_vision"] = slide_vision
                 if route == EXCERPT:
                     candidates = self._excerpt_candidates(doc)
                     if not candidates:
@@ -3061,79 +3011,6 @@ class ScratchDriver:
         """The document's source projection, as the write key reads it."""
         return self.containers.container_sources(doc)
 
-    def _slide_vision_request(
-        self, doc: DocumentRun, *, directory: Path | None = None
-    ) -> SlideVisionRequest | None:
-        selection = self.slide_vision.get(doc.sha1)
-        if selection is None:
-            return None
-        resets = doc.unrecorded or (
-            doc.state.content_sha1 and doc.state.content_sha1 != doc.sha1
-        )
-        route = (
-            route_transcription(doc.source, None)
-            if resets
-            else self._route(doc)
-        )
-        if doc.kind == "presentation" and route == "correction":
-            return None
-        if doc.kind != "presentation" or route != PAGED:
-            raise ScratchRefused("slide vision requires a paged PPTX source")
-        return selection.request(
-            directory
-            if directory is not None
-            else doc.dir / "slide-render-workspace",
-        )
-
-    def _slide_vision_dependencies(
-        self, doc: DocumentRun, request: SlideVisionRequest
-    ) -> dict[str, Any]:
-        from yizkr.pipeline.slide_reading import slide_vision_dependencies
-        from yizkr.pipeline.slide_renderer import SlideRenderError
-
-        try:
-            return slide_vision_dependencies(
-                doc.source,
-                self.containers.presentation(doc),
-                request,
-                excluded=self.containers.excluded,
-            )
-        except (OSError, ValueError, SlideRenderError) as exc:
-            raise ScratchRefused(
-                f"cannot inspect selected slide inputs: {exc}"
-            ) from exc
-
-    def _restore_slide_representations(self, doc: DocumentRun) -> None:
-        """Carry verified render bytes into the published source inventory."""
-        from yizkr.pipeline.slide_reading import (
-            resolve_slide_vision,
-            restore_slide_render_representations,
-        )
-        from yizkr.pipeline.slide_renders import inspect_slide_renders
-
-        request = self._slide_vision_request(doc)
-        if request is None:
-            return
-        content = self.containers.presentation(doc)
-        excluded = self.containers.excluded
-        request, _report = resolve_slide_vision(
-            doc.source, content, request, excluded=excluded
-        )
-        if request is None:
-            return
-        product = inspect_slide_renders(
-            doc.source,
-            request.directory,
-            excluded=excluded,
-            settings=request.settings,
-            prepared=content,
-        )
-        if product is None:
-            raise ValueError("slide render product is missing or stale")
-        restore_slide_render_representations(
-            content, product, request.directory, excluded=excluded
-        )
-
     def _step_batch(self, doc: DocumentRun) -> ClaimBatch:
         """Dispatch the batch producer declared by the document's plan."""
         producers = {
@@ -3251,7 +3128,7 @@ class ScratchDriver:
                 self.containers,
                 transcription=transcription,
                 restore_slides=functools.partial(
-                    self._restore_slide_representations, doc
+                    self.slide_vision.restore, doc
                 ),
             )
         self._views[memo] = transcription
@@ -3325,9 +3202,10 @@ class ScratchDriver:
         read from the file's own text (a PDF's text layer, a deck's slide
         XML) are the document's own text and are never checked. It is made
         again, too, when what it marks is not kept whole beside it
-        (`_reading_failure`). A transcription that passes carries the flag
-        of the check made now, or none (the first vision page's, for a
-        container read page by page),
+        (`_reading_failure`). A deck's is first checked against its slide
+        selection (SlideVision.reading_failure). A transcription that
+        passes carries the flag of the check made now, or none (the first
+        vision page's, for a container read page by page),
         since a check changed since it was made may flag it otherwise; the
         flag is no part of its content. It reads files only, and writes
         none."""
@@ -3340,33 +3218,9 @@ class ScratchDriver:
             media_page_count,
         )
 
-        if doc.kind == "presentation":
-            request = self._slide_vision_request(doc)
-            if request is not None:
-                from yizkr.pipeline.slide_reading import (
-                    slide_vision_reading_failure,
-                )
-                from yizkr.pipeline.slide_renderer import SlideRenderError
-
-                try:
-                    failure = slide_vision_reading_failure(
-                        doc.source,
-                        transcription,
-                        self.containers.presentation(doc),
-                        request,
-                        excluded=self.containers.excluded,
-                    )
-                except (OSError, ValueError, SlideRenderError) as exc:
-                    raise ScratchRefused(
-                        f"cannot inspect saved slide reading: {exc}"
-                    ) from exc
-                if failure is not None:
-                    return failure
-            elif any(
-                page.provenance.method == VISION
-                for page in transcription.pages or ()
-            ):
-                return "slide vision is no longer selected"
+        failure = self.slide_vision.reading_failure(doc, transcription)
+        if failure is not None:
+            return failure
 
         if is_pdf_input(doc.source):
             from yizkr.pipeline.transcribe import pdf_reading_failure
@@ -3551,7 +3405,7 @@ class ScratchDriver:
                         self.containers,
                         transcription=transcription,
                         restore_slides=functools.partial(
-                            self._restore_slide_representations, doc
+                            self.slide_vision.restore, doc
                         ),
                     )
                 if is_paged(transcription) and changed:
@@ -3576,14 +3430,12 @@ class ScratchDriver:
         )
         return result.transcription
 
-    def _transcribe(
-        self,
-        doc: DocumentRun,
-        method: str,
-        *,
-        slide_vision_directory: Path | None = None,
-    ):
-        """Construct a shared read request without publishing any products."""
+    def _transcribe(self, doc: DocumentRun, method: str):
+        """Construct a shared read request without publishing any products.
+
+        A deck's selected slides are rendered in the workspace its slide
+        selection gives the reading (SlideVision.reading), for as long as
+        the reading lasts."""
         from yizkr.pipeline.media_stages import (
             ExcerptReadRequest,
             MediaReadRequest,
@@ -3604,21 +3456,20 @@ class ScratchDriver:
                 )
             )
         if method in {PAGED, "vision"}:
-            return read_media(
-                MediaReadRequest(
-                    source=doc.source,
-                    route=method,
-                    expected_artifact=ArtifactRef(sha1=doc.sha1),
-                    language=self.language,
-                    fallback_language=self.fallback_language,
-                    prepared=self.containers.preparation(doc),
-                    excluded=self.containers.excluded,
-                    slide_vision=self._slide_vision_request(
-                        doc, directory=slide_vision_directory
+            with self.slide_vision.reading(doc) as slide_vision:
+                return read_media(
+                    MediaReadRequest(
+                        source=doc.source,
+                        route=method,
+                        expected_artifact=ArtifactRef(sha1=doc.sha1),
+                        language=self.language,
+                        fallback_language=self.fallback_language,
+                        prepared=self.containers.preparation(doc),
+                        excluded=self.containers.excluded,
+                        slide_vision=slide_vision,
                     ),
-                ),
-                client=functools.partial(self._llm, "transcribe", doc),
-            )
+                    client=functools.partial(self._llm, "transcribe", doc),
+                )
         if method not in {"text-file", "correction"}:
             raise ValueError(f"unknown transcription route: {method}")
         if method == "correction" and is_pdf_input(doc.source):
