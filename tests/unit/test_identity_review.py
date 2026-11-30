@@ -699,6 +699,10 @@ def test_proposals_about_other_mentions_change_no_projection(tmp_path):
             for item in everything
             if present.intersection(item.mentions) or item.id == items[3].id
         ]
+        # Each mention of a pair finds it alone.
+        for item in items:
+            for mention in item.mentions:
+                assert item in store.list_proposals([mention])
 
 
 def test_projection_refuses_a_basis_for_an_unknown_proposal(tmp_path):
@@ -748,7 +752,8 @@ STORED_DECISION = Decision.model_validate_json(STORED["decision"])
 
 def version_1_store(path, proposals):
     """A version-1 store of the stored mentions and decision and of
-    `proposals`, each row in the encoding that version stored."""
+    `proposals`, each record in the encoding that version stored; the
+    proposals' scope keys are placeholders."""
     db = sqlite3.connect(path)
     for statement in VERSION_1:
         db.execute(statement)
@@ -863,3 +868,32 @@ def test_an_upgrade_refuses_proposal_revisions_about_other_mentions(tmp_path):
     with pytest.raises(ReviewRefused):
         ReviewStore(path)
     assert path.read_bytes() == before
+
+
+def test_a_connection_open_across_the_upgrade_keeps_the_lookup_current(
+    tmp_path,
+):
+    path = tmp_path / "review.sqlite"
+    first, second = STORED_MENTIONS
+    version_1_store(path, [STORED_DECISION.proposal])
+    insert = "INSERT INTO proposals VALUES (?,?,?,?)"
+
+    def row(item):
+        return item.id, item.revision, f"scope of {item.id}", record_json(item)
+
+    # A writer that knows only version 1 and holds the store open.
+    older = sqlite3.connect(path)
+    try:
+        older.execute(insert, row(unrelated_proposal(second)))
+        older.commit()
+        with ReviewStore(path) as store:
+            older.execute(insert, row(unrelated_proposal(first, id="8" * 32)))
+            older.commit()
+            everything = store.list_proposals()
+            assert len(everything) == 3
+            for mention in STORED_MENTIONS:
+                assert store.list_proposals([mention.id]) == [
+                    item for item in everything if mention.id in item.mentions
+                ]
+    finally:
+        older.close()

@@ -145,9 +145,9 @@ class ReviewStore:
                         "data TEXT NOT NULL, PRIMARY KEY(id, revision), "
                         "UNIQUE(proposal, revision))"
                     )
-                # Version 2 adds the lookup by mention, built in this
-                # transaction when a version-1 store is opened: a one-way
-                # upgrade in place.
+                # Version 2 adds the lookup by mention. A new store gains it
+                # here; a version-1 store is upgraded in place in this
+                # transaction, one way.
                 if version < 2:
                     self._index_proposal_mentions()
                     self._db.execute("PRAGMA user_version=2")
@@ -176,7 +176,9 @@ class ReviewStore:
         A proposal ID is reused only for the same scope, which includes its
         mentions, so its revisions name the same mentions; a store whose
         revisions disagree is refused rather than indexed by one of them.
-        The stored rows are read, never rewritten.
+        The stored rows are read, never rewritten. A trigger indexes every
+        proposal inserted afterwards, by whichever connection writes it,
+        including one that opened the store before this step.
         """
         if self._db.execute(
             "SELECT 1 FROM proposals GROUP BY id "
@@ -193,6 +195,13 @@ class ReviewStore:
         self._db.execute(
             "INSERT INTO proposal_mentions SELECT DISTINCT m.value, p.id "
             "FROM proposals AS p, json_each(p.data, '$.mentions') AS m"
+        )
+        self._db.execute(
+            "CREATE TRIGGER proposal_mentions_on_insert "
+            "AFTER INSERT ON proposals BEGIN "
+            "INSERT OR IGNORE INTO proposal_mentions "
+            "SELECT value, NEW.id FROM json_each(NEW.data, '$.mentions'); "
+            "END"
         )
 
     def close(self) -> None:
@@ -547,11 +556,6 @@ class ReviewStore:
                     _dump(proposal),
                 ),
             )
-            if prior is None:
-                self._db.executemany(
-                    "INSERT INTO proposal_mentions VALUES (?,?)",
-                    [(mention, proposal.id) for mention in ids],
-                )
             return proposal
 
     def get_decision(
