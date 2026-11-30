@@ -2557,6 +2557,7 @@ class TestTimeline:
             "circumstances",
             "source",
             "sourceLabel",
+            "event",
         } <= set(re.findall(r"\?(\w+)", select))
 
 

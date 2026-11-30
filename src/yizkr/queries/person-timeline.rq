@@ -30,7 +30,9 @@
 # read at any rank but deprecated so that a preferred type hides no
 # other; a start or end time's ?what names the time ("start time"), and a
 # point in time's is unbound. The site shows the types, sorted, with the
-# time beside them ("imprisonment (start time)"). The event's
+# time beside them ("imprisonment (start time)"). An event's rows name the
+# event in ?event, unbound on every other row, so that the site can show
+# beside an event's row what its other statements' sources say. The event's
 # participants are read at any rank but deprecated too, so that a
 # preferred participant hides no other. ?circumstances holds the
 # statement's sourcing circumstances (circa), each by its English label
@@ -41,7 +43,7 @@
 #defaultView:Timeline
 SELECT DISTINCT ?person ?personLabel ?what ?eventTypes ?date ?precision
        ?low ?earliest ?earliestPrecision ?high ?latest ?latestPrecision
-       ?circumstances ?source ?sourceLabel
+       ?circumstances ?source ?sourceLabel ?event
 WHERE {
   ?person wdt:{P:instance_of} wd:{Q:human} .
   # each arm names the date's property (?dated) and the qualifiers that

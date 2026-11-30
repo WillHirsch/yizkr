@@ -1,11 +1,13 @@
 """The site's deaths on the person (ADR-0040 §6): a date of death of
 unknown value, the "died by" dates the shared derivation gives, each
-union's stated or derived end, a death's place on the timeline, and an
+union's stated or derived end, a death's place on the timeline, the
+sources of a curator's dated death event that date none of it, and an
 unknown value on an artifact's page.
 
 Every example comes from the fictional universe (docs/EXAMPLES.md): the
-1909 burial register's "Witwer der Cäcilie Löbig geb. Tarle", and a
-hypothetical "der selige Felix".
+1909 burial register's "Witwer der Cäcilie Löbig geb. Tarle", a
+hypothetical "der selige Felix", and a hypothetical register that states
+his death with no date.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ from tests.unit.test_staticsite import (
     uri,
 )
 from yizkr.model.schema import read_manifest_data
+from yizkr.staticsite import DATED_DEATHS_QUERY, UNDATED_DEATH, visible
 
 E = "http://wikibase.example/entity/"
 
@@ -621,6 +624,312 @@ class TestTheTimelinesDerivedDates:
             assert "<b>" not in text and "<i>" not in text
             assert "<u>" not in text
         assert "&lt;b&gt;marriage&lt;/b&gt; &amp; co" in timeline(site)
+
+
+# A death of Felix's a curator makes (Q60), dated 1 June 1931 by its point
+# in time in the burial register (Q23), whose type statement or principal
+# statement may cite too a register of hypothetical statements (Q26) that
+# gives the death no date
+FELIXS_DEATH = "Q60"
+HYPOTHETICAL = "Q26"
+LABELS = {"Q23": "burial register", HYPOTHETICAL: "hypothetical register"}
+WIKIBASE = "http://wikiba.se/ontology#"
+
+
+def dated_death(
+    event: str, parts, typed=("Q23",), dating=("Q23",)
+) -> list[dict]:
+    """DATED_DEATHS_QUERY's rows for one dated death event: `parts` holds
+    each participant statement as (the QID it names, its roles, its rank,
+    the sources it is stated in), `typed` the sources its `death` type is
+    stated in, and `dating` the source of each of its date statements;
+    each source by its QID, labelled as LABELS labels it."""
+    rows = []
+    for dating_source in dating:
+        for n, (value, roles, rank, cited) in enumerate(parts):
+            base = {
+                "event": uri(event),
+                "part": uri(f"statement/{event}-{n}"),
+                "partRank": {"type": "uri", "value": f"{WIKIBASE}{rank}"},
+                "value": uri(value),
+                "datingSource": uri(dating_source),
+            }
+            for role in roles or [None]:
+                with_role = dict(base)
+                if role is not None:
+                    with_role["role"] = uri(f"role-{role}")
+                    with_role["principal"] = literal(
+                        "true" if role == "principal" else "false"
+                    )
+                for source in cited or [None]:
+                    for kind in typed or [None]:
+                        row = dict(with_role)
+                        for name, qid in (
+                            ("source", source),
+                            ("typingSource", kind),
+                        ):
+                            if qid:
+                                row[name] = uri(qid)
+                                row[f"{name}Label"] = literal(LABELS[qid])
+                        rows.append(row)
+    return rows
+
+
+def dated_row(
+    event: str = FELIXS_DEATH,
+    person: tuple[str, str] = ("Q11", "Felix Löbig"),
+    date: str = "+1931-06-01T00:00:00Z",
+    what: str | None = None,
+) -> dict:
+    """The person-timeline row of the death event `event` at its point in
+    time, or at the start or end time `what` names, in the burial
+    register."""
+    row = {
+        "person": uri(person[0]),
+        "personLabel": literal(person[1]),
+        "event": uri(event),
+        "eventTypes": literal("death"),
+        "date": time_literal(date),
+        "source": uri("Q23"),
+        "sourceLabel": literal("burial register"),
+    }
+    if what is not None:
+        row["what"] = literal(what)
+    return row
+
+
+def cited(entry: str) -> list[str]:
+    """The artifacts an entry links to, by QID."""
+    return re.findall(r'href="(?:\.\./)?artifacts/(Q[0-9]+)\.html"', entry)
+
+
+class TestACuratorsDatedDeathEvent:
+    """Each source of a curator's dated death event that its type or its
+    principal's statements cite and none of its date statements does
+    shows "died (date not stated)" beside the event's dated row on the
+    timeline and under the date of death on its principal's page; a
+    source that dates the event shows with its date alone."""
+
+    def site(self, tmp_path, vocabulary, rows, dated=None):
+        site, _ = build(
+            tmp_path,
+            vocabulary,
+            {
+                "?datingSource": rows,
+                **responses(),
+                'date of birth"@en': [
+                    *TIMELINE,
+                    *([dated_row()] if dated is None else dated),
+                ],
+            },
+        )
+        return site
+
+    def above(self, site, qid: str = "Q11") -> list[str]:
+        """`qid`'s timeline entries above its "No date stated", in
+        order."""
+        text = timeline(site).partition("<h2>No date stated</h2>")[0]
+        return [e for e in entries(text) if f"people/{qid}.html" in e]
+
+    def foot(self, site) -> list[str]:
+        return entries(timeline(site).partition("<h2>No date stated</h2>")[2])
+
+    def deaths(self, site, qid: str = "Q11") -> list[str]:
+        """The entries under the date of death on `qid`'s page."""
+        (listed,) = re.findall(
+            r"<dt>date of death</dt>((?:<dd>.*?</dd>)*)", page(site, qid)
+        )
+        return re.findall(r"<dd>(.*?)</dd>", listed)
+
+    @pytest.mark.parametrize("on", ["type", "principal"])
+    def test_a_source_that_dates_none_of_it_shows_beside_its_date(
+        self, tmp_path, vocabulary, on
+    ):
+        # the hypothetical register on the type statement, or on the
+        # principal's own, beside the burial register that dates the event
+        cited_by = {
+            each: ["Q23", HYPOTHETICAL] if on == each else ["Q23"]
+            for each in ("type", "principal")
+        }
+        rows = dated_death(
+            FELIXS_DEATH,
+            [("Q11", ["principal"], "NormalRank", cited_by["principal"])],
+            typed=cited_by["type"],
+        )
+        site = self.site(tmp_path, vocabulary, rows)
+        # beside the event's dated row its own entry, then Felix's date of
+        # death of unknown value, and nothing of his at the foot
+        found = self.above(site)
+        (dated,) = [
+            i for i, e in enumerate(found) if e.startswith("1931-06-01 — ")
+        ]
+        after = found[dated + 1 :]
+        assert [visible(e) for e in after] == [
+            f"Felix Löbig, {UNDATED_DEATH}hypothetical register",
+            f"Felix Löbig, {UNDATED_DEATH}burial register",
+        ]
+        assert [cited(e) for e in after] == [[HYPOTHETICAL], ["Q23"]]
+        assert not [e for e in self.foot(site) if "people/Q11.html" in e]
+        # on his page under the date of death, with that source alone, and
+        # never the event's own date
+        (entry,) = [e for e in self.deaths(site) if HYPOTHETICAL in cited(e)]
+        assert visible(entry) == f"{UNDATED_DEATH}hypothetical register"
+        assert cited(entry) == [HYPOTHETICAL]
+        assert "1931" not in page(site, "Q11")
+
+    @pytest.mark.parametrize(
+        "sources", [["Q23"], ["Q23", HYPOTHETICAL]], ids=["one", "two"]
+    )
+    def test_a_source_that_dates_it_gets_no_second_entry(
+        self, tmp_path, vocabulary, sources
+    ):
+        # each source of the type and the principal's statement states one
+        # of the event's dates: the burial register, or that and a second
+        # date statement in the hypothetical register
+        rows = dated_death(
+            FELIXS_DEATH,
+            [("Q11", ["principal"], "NormalRank", sources)],
+            typed=sources,
+            dating=sources,
+        )
+        site = self.site(tmp_path, vocabulary, rows)
+        found = self.above(site)
+        (dated,) = [
+            i for i, e in enumerate(found) if e.startswith("1931-06-01 — ")
+        ]
+        # Felix's date of death of unknown value alone beside it
+        assert [cited(e) for e in found[dated + 1 :]] == [["Q23"]]
+        # and on his page that date of death alone
+        deaths = [visible(e) for e in self.deaths(site)]
+        assert sum(e.startswith(UNDATED_DEATH) for e in deaths) == 1
+        assert HYPOTHETICAL not in cited(timeline(site))
+
+    def test_a_death_that_is_nobodys_own_is_shown_on_no_page(
+        self, tmp_path, vocabulary
+    ):
+        # no role stated, and two principals, each in the hypothetical
+        # register
+        rows = dated_death(
+            "Q61",
+            [("Q11", [], "NormalRank", [HYPOTHETICAL])],
+            typed=[HYPOTHETICAL],
+        ) + dated_death(
+            "Q62",
+            [
+                ("Q11", ["principal"], "NormalRank", [HYPOTHETICAL]),
+                ("Q9", ["principal"], "NormalRank", [HYPOTHETICAL]),
+            ],
+            typed=[HYPOTHETICAL],
+        )
+        site = self.site(
+            tmp_path,
+            vocabulary,
+            rows,
+            dated=[dated_row("Q61"), dated_row("Q62")],
+        )
+        assert HYPOTHETICAL not in cited(timeline(site))
+        for qid in ("Q11", "Q9"):
+            assert HYPOTHETICAL not in cited(page(site, qid))
+
+    def test_only_the_principals_own_statements_cite_it(
+        self, tmp_path, vocabulary
+    ):
+        # in the hypothetical register: a deprecated statement of the
+        # principal's own, one of his in another role, and an informant's;
+        # none is a source of the death, and the informant is never shown
+        # to have died
+        rows = dated_death(
+            FELIXS_DEATH,
+            [
+                ("Q11", ["principal"], "NormalRank", ["Q23"]),
+                ("Q11", ["principal"], "DeprecatedRank", [HYPOTHETICAL]),
+                ("Q11", ["informant"], "NormalRank", [HYPOTHETICAL]),
+                ("Q9", ["informant"], "NormalRank", [HYPOTHETICAL]),
+            ],
+        )
+        site = self.site(tmp_path, vocabulary, rows)
+        assert HYPOTHETICAL not in cited(timeline(site))
+        for qid in ("Q11", "Q9"):
+            assert HYPOTHETICAL not in cited(page(site, qid))
+
+    def test_no_page_and_no_entry_for_anyone_the_site_does_not_list(
+        self, tmp_path, vocabulary
+    ):
+        # the privacy module's selection decides who has a page, and its
+        # evidence alone what it releases: a death of someone it does not
+        # list adds no page and no entry, even beside a row of theirs
+        rows = dated_death(
+            "Q61",
+            [("Q799", ["principal"], "NormalRank", ["Q23"])],
+            typed=[HYPOTHETICAL],
+        )
+        site, summary = build(
+            tmp_path / "with",
+            vocabulary,
+            {
+                "?datingSource": rows,
+                **responses(),
+                'date of birth"@en': [
+                    *TIMELINE,
+                    dated_row("Q61", ("Q799", "Q799")),
+                ],
+            },
+        )
+        assert not (site / "people/Q799.html").exists()
+        assert HYPOTHETICAL not in cited(timeline(site))
+        _, without = build(tmp_path / "without", vocabulary, responses())
+        assert summary["privacy"] == without["privacy"]
+
+    def test_it_stands_beside_its_own_event_row(self, tmp_path, vocabulary):
+        # Eugen's date of death on 16 March 1909 comes first on his
+        # timeline; a death event of his dated, hypothetically, by its
+        # start time on 18 March has the entry beside its own row
+        rows = dated_death(
+            "Q61",
+            [("Q7", ["principal"], "NormalRank", ["Q23"])],
+            typed=["Q23", HYPOTHETICAL],
+        )
+        site = self.site(
+            tmp_path,
+            vocabulary,
+            rows,
+            dated=[
+                dated_row(
+                    "Q61",
+                    ("Q7", "Eugen Löbig"),
+                    "+1909-03-18T00:00:00Z",
+                    "start time",
+                )
+            ],
+        )
+        found = self.above(site, "Q7")
+        (own,) = [i for i, e in enumerate(found) if HYPOTHETICAL in cited(e)]
+        assert found[own - 1].startswith("1909-03-18 — ")
+        assert "death (start time)" in found[own - 1]
+
+    def test_with_no_row_of_its_event_it_has_no_date_stated(
+        self, tmp_path, vocabulary
+    ):
+        rows = dated_death(
+            FELIXS_DEATH,
+            [("Q11", ["principal"], "NormalRank", ["Q23"])],
+            typed=["Q23", HYPOTHETICAL],
+        )
+        site = self.site(tmp_path, vocabulary, rows, dated=[])
+        (entry,) = [e for e in self.foot(site) if HYPOTHETICAL in cited(e)]
+        assert visible(entry) == (
+            f"Felix Löbig, {UNDATED_DEATH}hypothetical register"
+        )
+        assert HYPOTHETICAL not in cited(
+            timeline(site).partition("<h2>No date stated</h2>")[0]
+        )
+
+    def test_no_property_path_holds_a_variable(self):
+        # SPARQL 1.1 allows no variable in a property path: the query
+        # service refuses the query, and the whole build with it
+        paths = re.findall(r"\S+/\S+", DATED_DEATHS_QUERY)
+        assert paths
+        assert [path for path in paths if "?" in path] == []
 
 
 class TestAnArtifactPage:
