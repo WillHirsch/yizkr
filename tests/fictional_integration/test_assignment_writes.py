@@ -674,8 +674,8 @@ def test_reviewed_writes_keep_exact_shared_support_and_assignment_roles(
 def test_partial_writes_recover_and_ambiguous_support_refuses(
     fictional_client, tmp_path, monkeypatch
 ):
+    from yizkr.core import exact_support
     from yizkr.core.instance import watermark
-    from yizkr.pipeline import assigned_support
     from yizkr.pipeline.assignment_writes import (
         ApplicationInterrupted,
         apply_reviewed_claims,
@@ -688,7 +688,7 @@ def test_partial_writes_recover_and_ambiguous_support_refuses(
     client = fictional_client
     fixture = _fixture(client, tmp_path / "partial", "partial-support")
     registry = CreationRegistry(client)
-    original_write = assigned_support.write_existing
+    original_write = exact_support.write_existing
     original_receipt = CreationRegistry.record_application_receipt
     written = []
     attempted_receipts = []
@@ -707,7 +707,7 @@ def test_partial_writes_recover_and_ambiguous_support_refuses(
     with ReviewStore(fixture.database) as store:
         prepared = _prepare(client, fixture, store)
         with monkeypatch.context() as patch:
-            patch.setattr(assigned_support, "write_existing", counted_write)
+            patch.setattr(exact_support, "write_existing", counted_write)
             patch.setattr(
                 CreationRegistry,
                 "record_application_receipt",
@@ -765,7 +765,7 @@ def test_partial_writes_recover_and_ambiguous_support_refuses(
         ), "visible support was mistaken for a completed application"
         assert watermark(client) == before_planning
         with monkeypatch.context() as patch:
-            patch.setattr(assigned_support, "write_existing", counted_write)
+            patch.setattr(exact_support, "write_existing", counted_write)
             resumed = apply_reviewed_claims(
                 store,
                 prepared,
@@ -847,7 +847,7 @@ def test_partial_writes_recover_and_ambiguous_support_refuses(
 def test_competing_reviewed_plans_dispatch_one_historical_write(
     fictional_client, tmp_path, monkeypatch
 ):
-    from yizkr.pipeline import assigned_support
+    from yizkr.core import exact_support
     from yizkr.pipeline.assignment_writes import (
         ApplicationInterrupted,
         apply_reviewed_claims,
@@ -893,7 +893,7 @@ def test_competing_reviewed_plans_dispatch_one_historical_write(
     barrier, lock = Barrier(2), Lock()
     attempts, writes = [], []
     original_reserve = CreationRegistry.reserve_support_dispatch
-    original_write = assigned_support.write_existing
+    original_write = exact_support.write_existing
 
     def race(registry, intent):
         with lock:
@@ -923,7 +923,7 @@ def test_competing_reviewed_plans_dispatch_one_historical_write(
 
     with monkeypatch.context() as patch:
         patch.setattr(CreationRegistry, "reserve_support_dispatch", race)
-        patch.setattr(assigned_support, "write_existing", counted_write)
+        patch.setattr(exact_support, "write_existing", counted_write)
         with ThreadPoolExecutor(max_workers=2) as pool:
             futures = [pool.submit(apply, f) for f in (fixture, competitor)]
             try:

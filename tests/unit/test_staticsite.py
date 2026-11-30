@@ -20,6 +20,7 @@ import pytest
 import yaml
 
 from tests.fixtures import example_universe as u
+from tests.unit.site_cells import source_cell
 from tests.unit.test_backup import FACTS
 from tests.unit.test_disagreement import (
     CARD,
@@ -256,7 +257,7 @@ STATEMENTS = [
         "st": uri("s1"),
         "value": time_literal("+1909-03-16T00:00:00Z"),
         "precision": literal("11"),
-        "sources": literal("Q23~burial register"),
+        "sourceCells": literal(source_cell("r1", "Q23", "burial register")),
         "qualifierCells": literal(""),
     },
     {
@@ -266,7 +267,9 @@ STATEMENTS = [
         "st": uri("s2"),
         "value": time_literal("+1909-01-01T00:00:00Z"),
         "precision": literal("9"),
-        "sources": literal("Q29~gravestone photograph"),
+        "sourceCells": literal(
+            source_cell("r2", "Q29", "gravestone photograph")
+        ),
         "qualifierCells": literal(""),
     },
     {
@@ -276,7 +279,14 @@ STATEMENTS = [
         "st": uri("s3"),
         "value": uri("Q9"),
         "valueLabel": literal("Cäcilie Löbig"),
-        "sources": literal("Q23~burial register|Q31~family tree"),
+        "sourceCells": literal(
+            "|".join(
+                (
+                    source_cell("r1", "Q23", "burial register"),
+                    source_cell("r3", "Q31", "family tree"),
+                )
+            )
+        ),
         "qualifierCells": literal(
             qualifier_cells(("start_time", "1859-01-01T00:00:00Z", "9"))
         ),
@@ -288,7 +298,7 @@ STATEMENTS = [
         "st": uri("s4"),
         "value": uri("Q1"),
         "valueLabel": literal("human"),
-        "sources": literal("Q23~burial register"),
+        "sourceCells": literal(source_cell("r1", "Q23", "burial register")),
         "qualifierCells": literal(""),
     },
 ]
@@ -480,7 +490,9 @@ EUGENS_BIRTH = birth_rows("Q7", [(("1836-01-01T00:00:00Z", 9), [], [])])
 RESPONSES = {
     "GROUP_CONCAT(DISTINCT ?alias": PEOPLE,
     'BIND("value" AS ?bound)': EUGENS_BIRTH,  # the privacy module's births
-    "GROUP_CONCAT(DISTINCT ?sourceLabel": STATEMENTS,
+    # the person page's statements, which read a statement's rank as the
+    # disagreement report's do below, so their marker comes first
+    "GROUP_CONCAT(DISTINCT ?sourceCell": STATEMENTS,
     'date of birth"@en': TIMELINE,  # person-timeline UNION arm marker
     "Special:FilePath": GALLERY,  # photo-gallery builds this URL
     "?kind wdt:": ARTIFACTS,  # artifacts query walks the subclass path
@@ -497,7 +509,16 @@ class TestPersonPage:
     def test_coexisting_values_render_side_by_side_with_sources(
         self, tmp_path, vocabulary
     ):
-        site, _ = build(tmp_path, vocabulary, RESPONSES)
+        family_tree = {
+            "artifact": uri("Q31"),
+            "artifactLabel": literal("family tree"),
+            "kindLabel": literal("artifact"),
+        }
+        site, _ = build(
+            tmp_path,
+            vocabulary,
+            {**RESPONSES, "?kind wdt:": [*ARTIFACTS, family_tree]},
+        )
         text = (site / "people/Q7.html").read_text()
         # both attributed death values, each labeled — nothing picked
         assert "1909-03-16" in text and "burial register" in text
@@ -507,6 +528,9 @@ class TestPersonPage:
         # multi-source statement links BOTH sources to artifact pages
         assert '<a href="../artifacts/Q23.html">burial register</a>' in text
         assert '<a href="../artifacts/Q31.html">family tree</a>' in text
+        # a source the site builds no page for is named, and links nowhere
+        assert "gravestone photograph, the artifact as a whole" in text
+        assert "artifacts/Q29.html" not in text
         # qualifiers rendered
         assert "start time: 1859" in text
         # item values link to the person page of the target
@@ -537,7 +561,7 @@ class TestPersonPage:
         site, _ = build(
             tmp_path,
             vocabulary,
-            {**RESPONSES, "GROUP_CONCAT(DISTINCT ?sourceLabel": statements},
+            {**RESPONSES, "GROUP_CONCAT(DISTINCT ?sourceCell": statements},
         )
         text = (site / "people/Q7.html").read_text()
         assert "ist ein" not in text
@@ -562,7 +586,7 @@ class TestPersonPage:
         site, _ = build(
             tmp_path,
             vocabulary,
-            {**RESPONSES, "GROUP_CONCAT(DISTINCT ?sourceLabel": statements},
+            {**RESPONSES, "GROUP_CONCAT(DISTINCT ?sourceCell": statements},
         )
         (entry,) = [
             dd
@@ -875,7 +899,7 @@ class TestThePeopleAreTheExports:
         truthy = f"?person wdt:{properties['instance_of']} "
         for marker in (
             "GROUP_CONCAT(DISTINCT ?alias",  # the roster
-            "GROUP_CONCAT(DISTINCT ?sourceLabel",  # their statements
+            "GROUP_CONCAT(DISTINCT ?sourceCell",  # their statements
         ):
             (query,) = [query for query in calls if marker in query]
             assert selection in query
@@ -1515,10 +1539,10 @@ class TestArtifactPage:
     def test_a_direct_call_links_a_subject_only_by_the_roster_it_is_given(
         self, tmp_path, vocabulary
     ):
-        # #701: the locators live test calls artifact_page without a build.
-        # The table and its heading need no build-time state; the subject's
-        # link needs the roster, which build() reads first, so a direct
-        # call shows the subject unlinked until it is given the roster
+        # artifact_page's table and its heading need no build-time state;
+        # the subject's link needs the roster, which build() reads first,
+        # so a direct call shows the subject unlinked until it is given
+        # the roster
         builder = SiteBuilder(
             config(),
             tmp_path / "site",
@@ -4393,3 +4417,708 @@ class TestIdentityOrigins:
         assert f"confirmed by {hostile} at 2026-10-24" in entry
         # the actor and the limitation each show as text
         assert entry.count(hostile) == 2
+
+
+# -- each value's sources, processes and rank --------------------------------
+#
+# Gustav Löbig's two dates of birth: 7 January 1919 as the 1938 birth
+# extract gives it, and 1 July 1919 as the 1952 naturalisation gives it,
+# each with a block, page and excerpt of its own. Items in the Q12xx range,
+# run items in the Q13xx range.
+
+GUSTAV_LOEBIG = "Q1201"
+SOURCED = {"birth-extract-1938": "Q1202", "naturalisation-1952": "Q1203"}
+# a page fragment of the extract, which has no page of its own
+EXTRACT_PAGE = "Q1204"
+# the booklet, and the letter's image it embeds on its page 6
+GUSTLS_BOOKLET, GUSTLS_IMAGE = "Q1205", "Q1206"
+# where on the letter's image it names Gustav, as a percentage box
+REGION = "10%,30%,60%,8%"
+GUSTAVS_BIRTHS = {
+    source: assertion
+    for assertion in u.about("gustav-loebig", "date_of_birth")
+    for source in SOURCED
+    if assertion.source == source
+}
+SCRATCH_RUN = "20261006-090000"
+MODEL = "example-model"
+STARTED = "2026-10-06T09:00:00Z"
+# a run's extraction stage, with its model and start, and the stage a write
+# or an application adds for itself, which records neither
+EXTRACTION = ("extraction", "model", MODEL, STARTED)
+OWN_STAGE = ("write-preparation", "deterministic", "", "")
+NOT_SAYING = "its record does not say whether it is unratified"
+APPROVED = "approved in review, written by a reviewed claim application"
+MANIFEST_PROPERTIES = load_manifest().properties
+
+
+def title(source: str) -> str:
+    return UNIVERSE[source].title
+
+
+def nickname(source: str) -> u.Assertion:
+    """The nickname `source` gives Gustav."""
+    (said,) = [
+        a for a in u.about("gustav-loebig", "nickname") if a.source == source
+    ]
+    return said
+
+
+def birth_cell(source: str, reference: str = "", **locators) -> str:
+    """The block of a reading of Gustav's birth on page 1 of `source`,
+    with its excerpt in the source's language."""
+    birth = GUSTAVS_BIRTHS[source]
+    return source_cell(
+        reference or source,
+        SOURCED[source],
+        title(source),
+        page="1",
+        excerpt=birth.excerpt,
+        language=UNIVERSE[source].lang,
+        **locators,
+    )
+
+
+def gustavs(
+    st: str,
+    *cells: str,
+    runs: tuple[str, ...] = (),
+    rank: str = "NormalRank",
+    source: str = "birth-extract-1938",
+    identity: bool = False,
+    prop: str = "date_of_birth",
+    value: dict | None = None,
+) -> dict:
+    """A statement of Gustav's as STATEMENTS_QUERY gives it: by default
+    his birth as `source` gives it, with the blocks `cells`, the run items
+    `runs` and `rank`, and whether it has an identity-origin block."""
+    date = GUSTAVS_BIRTHS[source].value
+    return {
+        "person": uri(GUSTAV_LOEBIG),
+        "prop": uri(property_id(prop)),
+        "propLabel": literal(MANIFEST_PROPERTIES[prop].label),
+        "st": uri(st),
+        "value": value
+        or time_literal(
+            f"+{date.year:04d}-{date.month:02d}-{date.day:02d}T00:00:00Z"
+        ),
+        "precision": literal("11"),
+        "rank": {"type": "uri", "value": f"{WIKIBASE_RANK}{rank}"},
+        "identityLinked": literal("true" if identity else "false"),
+        "sourceCells": literal("|".join(cells)),
+        "runItems": literal("|".join(runs)),
+        "qualifierCells": literal(""),
+    }
+
+
+def run_rows(
+    qid: str,
+    *stages: tuple[str, str, str, str],
+    kind: str | None = None,
+    unratified: str | None = None,
+    scratch: str | None = None,
+) -> list[dict]:
+    """RUN_ITEMS_QUERY's rows for one run item: its run-level statements
+    that are given, and a row for each stage as (stage, process kind,
+    model identifier, start), "" for one it does not state; one row with
+    no stage for an item that has none."""
+    item = {"process": uri(qid)}
+    for name, given in (
+        ("processKind", kind),
+        ("unratified", unratified),
+        ("scratchRun", scratch),
+    ):
+        if given is not None:
+            item[name] = literal(given)
+    rows = []
+    names = ("stage", "stageKind", "stageModel", "stageStarted")
+    for stage in stages or [("",) * len(names)]:
+        row = dict(item)
+        for name, given in zip(names, stage, strict=True):
+            if given:
+                row[name] = literal(given)
+        rows.append(row)
+    return rows
+
+
+GUSTAVS_ROSTER = [
+    {
+        "person": uri(GUSTAV_LOEBIG),
+        "personLabel": literal(UNIVERSE["gustav-loebig"].label),
+        "deceased": literal("false"),
+        "aliases": literal(""),
+    }
+]
+SOURCED_ARTIFACTS = [
+    {
+        "artifact": uri(qid),
+        "artifactLabel": literal(title(source)),
+        "kindLabel": literal("certificate"),
+    }
+    for source, qid in SOURCED.items()
+]
+
+
+def gustavs_page(tmp_path, vocabulary, statements, runs=()) -> str:
+    """Gustav's page, built from `statements` and the run items' rows
+    `runs`."""
+    site, _ = build(
+        tmp_path,
+        vocabulary,
+        {
+            "GROUP_CONCAT(DISTINCT ?alias": GUSTAVS_ROSTER,
+            "GROUP_CONCAT(DISTINCT ?sourceCell": statements,
+            "?kind wdt:": SOURCED_ARTIFACTS,
+            "?stageStarted": list(runs),
+        },
+    )
+    return (site / f"people/{GUSTAV_LOEBIG}.html").read_text()
+
+
+def values(page: str, prop: str = "date of birth") -> list[str]:
+    """The values a person page lists under `prop`, in its order."""
+    (listed,) = re.findall(
+        rf"<dt>{re.escape(prop)}</dt>((?:<dd>.*?</dd>)*)", page
+    )
+    return re.findall(r"<dd>(.*?)</dd>", listed)
+
+
+def spans(entry: str, kind: str) -> list[str]:
+    """What a reader sees of each `kind` span of a value: its sources
+    ("source") or its processes, curator and missing source ("process")."""
+    return [
+        visible(span)
+        for span in re.findall(
+            rf'<span class="{kind}">(.*?)</span>(?=<span class=|$)', entry
+        )
+    ]
+
+
+def processes(tmp_path, vocabulary, rows: list[dict]) -> list[str]:
+    """The processes Gustav's extract birth lists, when it cites the
+    run item of `rows` alone."""
+    (qid,) = {row["process"]["value"].rsplit("/", 1)[-1] for row in rows}
+    page = gustavs_page(
+        tmp_path,
+        vocabulary,
+        [gustavs("s1", birth_cell("birth-extract-1938"), runs=(qid,))],
+        rows,
+    )
+    (entry,) = values(page)
+    return spans(entry, "process")
+
+
+class TestEachValuesProvenance:
+    """A person page shows beside each value its rank, each `stated in`
+    block with its place and excerpt, and apart from them each run item
+    its statement's process blocks cite, described from the item's own
+    statements; "curator" where it cites none and is no identity link."""
+
+    def test_each_value_lists_its_block_with_its_page_and_excerpt(
+        self, tmp_path, vocabulary
+    ):
+        page = gustavs_page(
+            tmp_path,
+            vocabulary,
+            [
+                gustavs(f"s{n}", birth_cell(source), source=source)
+                for n, source in enumerate(SOURCED)
+            ],
+        )
+        entries = values(page)
+        assert len(entries) == 2
+        for source, qid in SOURCED.items():
+            language = UNIVERSE[source].lang
+            excerpt = html.escape(GUSTAVS_BIRTHS[source].excerpt)
+            (entry,) = [e for e in entries if title(source) in visible(e)]
+            assert (
+                f'<span class="source"><a href="../artifacts/{qid}.html">'
+                f"{html.escape(title(source))}</a>, page number: 1: "
+                f'<q lang="{language}">{excerpt}</q></span>'
+            ) in entry
+
+    def test_two_sources_and_two_runs_are_each_listed_once_and_unpaired(
+        self, tmp_path, vocabulary
+    ):
+        # one statement both sources state, each read by its own run; the
+        # graph records no pairing of a source with a run, and the page
+        # makes none
+        cells = [birth_cell(source) for source in SOURCED]
+        page = gustavs_page(
+            tmp_path,
+            vocabulary,
+            [gustavs("s1", *cells, runs=("Q1302", "Q1301", "Q1302"))],
+            [*run_rows("Q1301"), *run_rows("Q1302")],
+        )
+        (entry,) = values(page)
+        sources = spans(entry, "source")
+        assert sorted(sources) == sorted(
+            f"{title(source)}, page number: 1: {birth.excerpt}"
+            for source, birth in GUSTAVS_BIRTHS.items()
+        )
+        assert spans(entry, "process") == [
+            f"process {qid}: {NOT_SAYING}; no model recorded; "
+            "no start recorded"
+            for qid in ("Q1301", "Q1302")
+        ]
+        for qid in ("Q1301", "Q1302"):
+            link = f'href="http://wikibase.example/wiki/Item:{qid}"'
+            assert entry.count(link) == 1
+            assert not [each for each in sources if qid in each]
+
+    def test_a_scratch_run_item_is_unratified_scratch_output(
+        self, tmp_path, vocabulary
+    ):
+        rows = run_rows(
+            "Q1301",
+            EXTRACTION,
+            OWN_STAGE,
+            kind="batch-write-context",
+            unratified="true",
+            scratch=SCRATCH_RUN,
+        )
+        assert processes(tmp_path, vocabulary, rows) == [
+            f"process Q1301: machine-extracted, unratified scratch run "
+            f"{SCRATCH_RUN}; model {MODEL}; extraction started 2026-10-06"
+        ]
+
+    def test_a_reviewed_claim_application_is_approved_in_review(
+        self, tmp_path, vocabulary
+    ):
+        # it carries its producer's stages, so the one day it shows is the
+        # producer's extraction's, never the application's or a review's
+        rows = run_rows(
+            "Q1301",
+            EXTRACTION,
+            ("claim-application", "deterministic", "", ""),
+            kind="reviewed-claim-application",
+            unratified="unknown",
+        )
+        assert processes(tmp_path, vocabulary, rows) == [
+            f"process Q1301: {APPROVED}; model {MODEL}; "
+            "extraction started 2026-10-06"
+        ]
+
+    @pytest.mark.parametrize(
+        ("scratch", "said"),
+        [
+            (
+                SCRATCH_RUN,
+                f"machine-extracted, unratified scratch run {SCRATCH_RUN}",
+            ),
+            (
+                None,
+                "unreviewed machine output: its record is marked unratified",
+            ),
+        ],
+    )
+    def test_an_unratified_claim_application_is_not_approved(
+        self, tmp_path, vocabulary, scratch, said
+    ):
+        rows = run_rows(
+            "Q1301",
+            EXTRACTION,
+            kind="reviewed-claim-application",
+            unratified="true",
+            scratch=scratch,
+        )
+        (process,) = processes(tmp_path, vocabulary, rows)
+        assert process.startswith(f"process Q1301: {said}; ")
+        assert "approved" not in process
+
+    @pytest.mark.parametrize(
+        ("unratified", "said"),
+        [
+            ("unknown", NOT_SAYING),
+            (None, NOT_SAYING),
+            ("false", "its record is marked not unratified"),
+        ],
+    )
+    def test_a_batch_write_item_says_what_its_record_says(
+        self, tmp_path, vocabulary, unratified, said
+    ):
+        # a day is the date part of a stage's start, as the record states
+        # it in UTC, never a date the site formats
+        late = ("extraction", "model", MODEL, "2026-10-06T23:59:30Z")
+        rows = run_rows(
+            "Q1301",
+            late,
+            OWN_STAGE,
+            kind="batch-write-context",
+            unratified=unratified,
+        )
+        assert processes(tmp_path, vocabulary, rows) == [
+            f"process Q1301: {said}; model {MODEL}; "
+            "extraction started 2026-10-06"
+        ]
+
+    def test_a_gedcom_item_says_its_stages_are_deterministic(
+        self, tmp_path, vocabulary
+    ):
+        rows = run_rows(
+            "Q1301",
+            ("gedcom", "deterministic", "", STARTED),
+            OWN_STAGE,
+            kind="batch-write-context",
+            unratified="unknown",
+        )
+        assert processes(tmp_path, vocabulary, rows) == [
+            f"process Q1301: {NOT_SAYING}; every stage deterministic; "
+            "gedcom started 2026-10-06"
+        ]
+
+    def test_an_item_whose_stages_are_manual_says_so(
+        self, tmp_path, vocabulary
+    ):
+        rows = run_rows(
+            "Q1301",
+            ("extraction", "manual", "", STARTED),
+            kind="legacy-producer",
+        )
+        assert processes(tmp_path, vocabulary, rows) == [
+            f"process Q1301: {NOT_SAYING}; every stage manual; "
+            "extraction started 2026-10-06"
+        ]
+
+    @pytest.mark.parametrize(
+        "rows",
+        [
+            # an item that states only its `instance of`, which the run
+            # items' query does not read
+            run_rows("Q1301"),
+            # a stage that records no model and no start
+            run_rows("Q1301", ("extraction", "unknown", "", "")),
+        ],
+    )
+    def test_an_item_that_records_no_model_or_start_says_so(
+        self, tmp_path, vocabulary, rows
+    ):
+        assert processes(tmp_path, vocabulary, rows) == [
+            f"process Q1301: {NOT_SAYING}; no model recorded; "
+            "no start recorded"
+        ]
+
+    def test_a_block_whose_only_locator_is_a_source_part_is_a_part(
+        self, tmp_path, vocabulary
+    ):
+        # the source-part locator itself is never shown
+        extract = SOURCED["birth-extract-1938"]
+        extract_title = title("birth-extract-1938")
+        naturalisation = SOURCED["naturalisation-1952"]
+        cells = [
+            source_cell("r1", extract, extract_title, located=True),
+            source_cell("r2", naturalisation, title("naturalisation-1952")),
+            source_cell("r3", extract, extract_title, page="2", located=True),
+        ]
+        page = gustavs_page(
+            tmp_path, vocabulary, [gustavs("s1", *cells, runs=("Q1301",))]
+        )
+        (entry,) = values(page)
+        assert sorted(spans(entry, "source")) == sorted(
+            [
+                f"{title('birth-extract-1938')}, a part of the artifact",
+                f"{title('birth-extract-1938')}, page number: 2",
+                f"{title('naturalisation-1952')}, the artifact as a whole",
+            ]
+        )
+
+    def test_a_fragment_is_named_under_its_whole(self, tmp_path, vocabulary):
+        extract = SOURCED["birth-extract-1938"]
+        cell = source_cell(
+            "r1",
+            EXTRACT_PAGE,
+            "page 2 of the extract",
+            whole=extract,
+            whole_label=title("birth-extract-1938"),
+            page="2",
+        )
+        page = gustavs_page(
+            tmp_path, vocabulary, [gustavs("s1", cell, runs=("Q1301",))]
+        )
+        (entry,) = values(page)
+        assert (
+            f'<span class="source"><a href="../artifacts/{extract}.html">'
+            f"{html.escape(title('birth-extract-1938'))}</a>, fragment: "
+            "page 2 of the extract; page number: 2</span>"
+        ) in entry
+        assert EXTRACT_PAGE not in entry
+
+    def test_a_block_shows_its_printed_page_and_image_region(
+        self, tmp_path, vocabulary
+    ):
+        # Gustav's nickname as the booklet gives it on its page 6, which
+        # is printed as page 4, and as the letter's image gives it, at a
+        # region of the image
+        booklet, image = (
+            nickname("family-booklet-2011"),
+            nickname("letter-excerpt-1939"),
+        )
+        statements = [
+            gustavs(
+                "s1",
+                source_cell(
+                    "r1",
+                    GUSTLS_BOOKLET,
+                    title("family-booklet-2011"),
+                    page="6",
+                    printed="4",
+                    excerpt=booklet.excerpt,
+                    language="en",
+                ),
+                runs=("Q1301",),
+                prop="nickname",
+                value=literal(booklet.value),
+            ),
+            gustavs(
+                "s2",
+                source_cell(
+                    "r2",
+                    GUSTLS_IMAGE,
+                    title("letter-excerpt-1939"),
+                    region=REGION,
+                    excerpt=image.excerpt,
+                    language="de",
+                ),
+                runs=("Q1301",),
+                prop="nickname",
+                value=literal(image.value),
+            ),
+        ]
+        page = gustavs_page(tmp_path, vocabulary, statements)
+        entries = values(page, MANIFEST_PROPERTIES["nickname"].label)
+        label = {
+            key: MANIFEST_PROPERTIES[key].label
+            for key in (
+                "page_number",
+                "printed_page_number",
+                "relative_position_within_image",
+            )
+        }
+        assert sorted(spans(e, "source")[0] for e in entries) == sorted(
+            [
+                f"{title('family-booklet-2011')}, {label['page_number']}: 6; "
+                f"{label['printed_page_number']}: 4: {booklet.excerpt}",
+                f"{title('letter-excerpt-1939')}, "
+                f"{label['relative_position_within_image']}: {REGION}: "
+                f"{image.excerpt}",
+            ]
+        )
+
+    def test_a_block_with_two_values_of_a_locator_is_one_block(
+        self, tmp_path, vocabulary
+    ):
+        # the query gives a cell for each value of each locator of a
+        # block; the page joins them by their reference node, each value
+        # once
+        source = "birth-extract-1938"
+        also = "ein Knabe geboren worden sei"
+        assert also in UNIVERSE[source].text
+        cells = [
+            birth_cell(source, "r1"),
+            source_cell(
+                "r1",
+                SOURCED[source],
+                title(source),
+                page="1",
+                excerpt=also,
+                language=UNIVERSE[source].lang,
+            ),
+        ]
+        page = gustavs_page(
+            tmp_path, vocabulary, [gustavs("s1", *cells, runs=("Q1301",))]
+        )
+        (entry,) = values(page)
+        birth = GUSTAVS_BIRTHS[source].excerpt
+        assert spans(entry, "source") == [
+            f"{title(source)}, page number: 1: {birth} {also}"
+        ]
+        assert entry.count(f'<q lang="{UNIVERSE[source].lang}">') == 2
+
+    def test_what_the_graph_gives_a_value_is_escaped_and_kept_whole(
+        self, tmp_path, vocabulary
+    ):
+        # a source's label, an excerpt, a model, a stage and a scratch run
+        # as the graph gives them, with characters HTML must escape and
+        # those the query's cells encode or split on
+        source = "birth-extract-1938"
+        label = f"{title(source)} <b>|~ & 50%</b>"
+        excerpt = f"<i>{GUSTAVS_BIRTHS[source].excerpt}</i> | 50% ~ 1919"
+        cell = source_cell(
+            "r1",
+            SOURCED[source],
+            label,
+            page="1",
+            excerpt=excerpt,
+            language=UNIVERSE[source].lang,
+        )
+        rows = run_rows(
+            "Q1301", ("<stage>", "model", "<model>", STARTED), scratch="<run>"
+        )
+        page = gustavs_page(
+            tmp_path,
+            vocabulary,
+            [gustavs("s1", cell, runs=("Q1301",))],
+            rows,
+        )
+        (entry,) = values(page)
+        assert spans(entry, "source") == [
+            f"{label}, page number: 1: {excerpt}"
+        ]
+        assert spans(entry, "process") == [
+            "process Q1301: machine-extracted, unratified scratch run <run>; "
+            "model <model>; <stage> started 2026-10-06"
+        ]
+        for markup in ("<b>", "<i>", "<stage>", "<model>", "<run>"):
+            assert markup not in entry
+
+    def test_a_run_with_no_source_block_says_it_cites_no_source(
+        self, tmp_path, vocabulary
+    ):
+        page = gustavs_page(
+            tmp_path,
+            vocabulary,
+            [gustavs("s1", runs=("Q1301",))],
+            run_rows("Q1301"),
+        )
+        (entry,) = values(page)
+        assert spans(entry, "source") == []
+        assert spans(entry, "process") == [
+            f"process Q1301: {NOT_SAYING}; no model recorded; "
+            "no start recorded",
+            "cites no source",
+        ]
+
+    def test_a_curator_value_at_preferred_rank_reads_curator(
+        self, tmp_path, vocabulary
+    ):
+        page = gustavs_page(
+            tmp_path,
+            vocabulary,
+            [
+                gustavs(
+                    "s1",
+                    birth_cell("naturalisation-1952"),
+                    rank="PreferredRank",
+                    source="naturalisation-1952",
+                )
+            ],
+        )
+        (entry,) = values(page)
+        assert entry.startswith(
+            '1919-07-01 <span class="rank">preferred rank</span>'
+        )
+        assert spans(entry, "process") == ["curator"]
+
+    def test_an_unreferenced_statement_is_curator_and_cites_no_source(
+        self, tmp_path, vocabulary
+    ):
+        page = gustavs_page(tmp_path, vocabulary, [gustavs("s1")])
+        (entry,) = values(page)
+        assert spans(entry, "source") == []
+        assert spans(entry, "process") == ["curator", "cites no source"]
+
+    def test_an_identity_record_link_is_not_curator(
+        self, tmp_path, vocabulary
+    ):
+        # the operational link identity publication writes on a person
+        # with no kind, whose one block is an identity origin
+        link = gustavs(
+            "s1",
+            identity=True,
+            prop="identity_record",
+            value=uri("Q1301"),
+        )
+        page = gustavs_page(tmp_path, vocabulary, [link])
+        label = MANIFEST_PROPERTIES["identity_record"].label
+        (entry,) = values(page, label)
+        assert entry == '<a href="Q1301.html">Q1301</a>'
+
+    def test_a_deprecated_machine_value_shows_in_its_place(
+        self, tmp_path, vocabulary
+    ):
+        # a curator deprecated the naturalisation's reading; it keeps its
+        # place among the others, and its process reads as theirs does
+        run = ("Q1301",)
+        statements = [
+            gustavs("s1", birth_cell("birth-extract-1938"), runs=run),
+            gustavs(
+                "s2",
+                birth_cell("naturalisation-1952"),
+                runs=run,
+                rank="DeprecatedRank",
+                source="naturalisation-1952",
+            ),
+            gustavs("s3", birth_cell("birth-extract-1938", "r3"), runs=run),
+        ]
+        rows = run_rows("Q1301", EXTRACTION, kind="batch-write-context")
+        entries = values(gustavs_page(tmp_path, vocabulary, statements, rows))
+        assert [visible(e)[:10] for e in entries] == [
+            "1919-01-07",
+            "1919-07-01",
+            "1919-01-07",
+        ]
+        assert entries[1].startswith(
+            '1919-07-01 <span class="rank">deprecated rank</span>'
+        )
+        assert 'class="rank"' not in entries[0] + entries[2]
+        assert len({tuple(spans(e, "process")) for e in entries}) == 1
+
+    def test_the_run_items_are_read_only_with_their_vocabulary(
+        self, tmp_path, vocabulary
+    ):
+        # where the vocabulary lacks a property the run items' query reads,
+        # the page takes nothing from the run item's statements and still
+        # lists the run item the value cites
+        properties, items = vocabulary
+        lacking = (
+            {
+                key: pid
+                for key, pid in properties.items()
+                if key != "process_started_at"
+            },
+            items,
+        )
+        rows = run_rows("Q1301", EXTRACTION, kind="batch-write-context")
+        statement = gustavs(
+            "s1", birth_cell("birth-extract-1938"), runs=("Q1301",)
+        )
+        for n, (given, recorded) in enumerate(
+            [
+                (vocabulary, f"model {MODEL}; extraction started 2026-10-06"),
+                (lacking, "no model recorded; no start recorded"),
+            ]
+        ):
+            page = gustavs_page(tmp_path / str(n), given, [statement], rows)
+            (entry,) = values(page)
+            assert spans(entry, "process") == [
+                f"process Q1301: {NOT_SAYING}; {recorded}"
+            ]
+
+
+class TestTheFrame:
+    """Every page's header states that each value is one interpretation of
+    one source at one point in time, whether or not the instance holds a
+    scratch run; the scratch notice follows it."""
+
+    @pytest.mark.parametrize("scratch", [[], [SCRATCH_RUN]])
+    def test_every_page_states_the_frame(self, tmp_path, vocabulary, scratch):
+        site, _ = build(
+            tmp_path,
+            vocabulary,
+            {
+                **RESPONSES,
+                "SELECT DISTINCT ?run": [
+                    {"run": literal(run)} for run in scratch
+                ],
+            },
+        )
+        pages = sorted(site.rglob("*.html"))
+        assert len(pages) > 5
+        for each in pages:
+            text = each.read_text()
+            (frame,) = re.findall(r'</nav><p class="frame">(.*?)</p>', text)
+            assert (
+                "one interpretation of one source at one point in time"
+                in frame
+            )
+            assert ("development-stage scratch run" in text) is bool(scratch)

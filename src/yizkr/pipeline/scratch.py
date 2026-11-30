@@ -196,9 +196,15 @@ from yizkr.pipeline.document_state import (
     _write_view,
     discover_documents,
     route_transcription,
+    set_aside_reason,
     validate_source_owners,
 )
-from yizkr.pipeline.run_resources import MODEL_VARIABLE, RunResources
+from yizkr.pipeline.run_resources import (
+    BORROWED,
+    MODEL_VARIABLE,
+    RoleSettings,
+    RunResources,
+)
 from yizkr.pipeline.rundir import (
     ABORT,
     CONTROL,
@@ -217,19 +223,17 @@ from yizkr.pipeline.rundir import (
     ModelAliasRefused,
     RunDir,
     RunSettingsConflict,
+    ScratchRefused,
     code_version,
     exclusions_record,
     fold_control,
-    model_alias,
     run_state,
     settings_conflicts,
     summarise,
 )
 from yizkr.pipeline.rundir import FAILED as STAGE_FAILED
-from yizkr.pipeline.slide_reading import (
-    SlideVisionRequest,
-    SlideVisionSelection,
-)
+from yizkr.pipeline.slide_reading import SlideVisionSelection
+from yizkr.pipeline.slide_vision import RenderWorkspace, SlideVision
 from yizkr.pipeline.stage_planning import (
     DOCUMENT_STAGES,
     MODEL_ROLES,
@@ -286,8 +290,6 @@ MIN_FREE_BYTES = 2 * 1024**3
 RESUME_MARGIN = 60.0
 # `--resume` with no run named: the latest run
 LATEST = "latest"
-# the engine a run records whose engines its caller lends it
-BORROWED = "borrowed"
 
 
 # what a stage of a document came to in the dispatch loop: it ended (done
@@ -429,11 +431,6 @@ KEPT_STATE: Callable[[Path | None], bool] | None = _instance_is_kept
 
 
 # -- refusals -----------------------------------------------------------------
-
-
-class ScratchRefused(RuntimeError):
-    """The driver will not start, or go on: what the message names has to
-    change first. Nothing was dispatched for it."""
 
 
 class PreflightFailed(ScratchRefused):
@@ -863,9 +860,12 @@ class ScratchDriver:
     fails, and the run records its engine as BORROWED, with no model of its
     own; without a `cache_dir`, their calls go through no cache. `min_free`
     is the free space, in bytes, the preflight asks for. `clock`, `sleep` and
-    `poll` serve the waits (for a resume, and for the subscription); the
-    remaining options configure document processing. A scratch run keeps its
-    settings."""
+    `poll` serve the waits (for a resume, and for the subscription).
+    `slide_vision` selects the slides of a deck to read by vision
+    (slide_vision.SlideVision), and `slide_workspace` is where they are
+    rendered: each document's own `slide-render-workspace/` unless another
+    RenderWorkspace is given. The remaining options configure document
+    processing. A scratch run keeps its settings."""
 
     # the command an artifact's description says ingested it
     command = "yizkr scratch run"
@@ -895,6 +895,7 @@ class ScratchDriver:
         env_file: Path | None = None,
         exclusions: ExclusionList | None = None,
         slide_vision: Mapping[str, SlideVisionSelection] | None = None,
+        slide_workspace: RenderWorkspace | None = None,
         refresh: Collection[str] = (),
         epochs: Mapping[str, int] | None = None,
         cancellation: Cancellation | None = None,
@@ -923,13 +924,10 @@ class ScratchDriver:
         # driver, and the never-ingest predicate, which reads the list
         # above as it stands at each call (_gather_embedded replaces it)
         self.containers = ContainerPreparations(lambda: self.exclusions)
-        self.slide_vision = dict(slide_vision or {})
-        for owner, selection in self.slide_vision.items():
-            ArtifactRef(sha1=owner)
-            if not isinstance(selection, SlideVisionSelection):
-                raise ValueError(
-                    "slide vision needs SlideVisionSelection values"
-                )
+        # the selected slides of each deck, rendered in the workspace given
+        self.slide_vision = SlideVision(
+            slide_vision, self.containers, slide_workspace
+        )
         self.state_dir = run_dir
         self.rundir = RunDir(run_dir)
         self.cache_dir = cache_dir
@@ -940,17 +938,10 @@ class ScratchDriver:
         self.language = language
         self.fallback_language = fallback_language
         self.chunk_concurrency = chunk_concurrency
-        # reasoning effort per phase: mechanical bulk steps (transcription,
-        # extraction) run low; the judgment step, the critique, runs high
-        # — where the thinking is cheap and the decision matters.
+        # the efforts and the extraction model the roles run with
+        # (RoleSettings, which role_settings builds from them as they stand)
         self.extract_effort = extract_effort
         self.review_effort = review_effort
-        # per-phase model: claim extraction is a high-volume, structured
-        # task where source discipline (extract only what the source
-        # asserts) matters more than raw capability, so it can run a
-        # distinct model from the run's main one — which stays on the
-        # critique. None inherits the main model. See inference configuration
-        # in docs/SOURCE_READING.md.
         self.extract_model = extract_model
         self.env_file = env_file
         self.log = log
@@ -1077,33 +1068,7 @@ class ScratchDriver:
         self._planned_kinds = {
             doc.kind for doc in docs if doc.unreadable is None
         }
-        if not self.slide_vision:
-            return
-        selected = set(self.slide_vision)
-        for doc in docs:
-            try:
-                owner = doc.sha1
-            except OSError:
-                # An unreadable unrelated source still fails only its own
-                # stages. A requested owner absent from the eligible set is
-                # refused below, rather than silently ignored.
-                continue
-            if owner not in self.slide_vision:
-                continue
-            if doc.unreadable is not None or doc.kind != "presentation":
-                raise ScratchRefused(
-                    "slide vision selects an unreadable or non-PPTX source"
-                )
-            if self._slide_vision_request(doc) is None:
-                self.log(
-                    f"  {owner[:12]}: curator correction takes precedence "
-                    "over the configured slide vision selection"
-                )
-            selected.discard(owner)
-        if selected:
-            raise ScratchRefused(
-                "slide vision selects sources absent from the eligible corpus"
-            )
+        self.slide_vision.validate(docs, self.log)
 
     def _preflight_roles(self, past: bool = False) -> tuple[str, ...]:
         """Model roles in the declared document and corpus stages in range:
@@ -1226,13 +1191,14 @@ class ScratchDriver:
         an alias, or a role that names none. The LLM cache's keys name
         each role's model, so every one must be a full model id."""
         roles = self._preflight_roles()
+        settings = self.role_settings
         problems = []
         try:
-            self._refuse_model_aliases(roles)
+            settings.refuse_model_aliases(roles)
         except ModelAliasRefused as exc:
             problems.append(str(exc))
         unnamed = [
-            role for role in roles if not self._configured_model(role)[0]
+            role for role in roles if not settings.configured_model(role)[0]
         ]
         if unnamed:
             problems.append(
@@ -1306,11 +1272,12 @@ class ScratchDriver:
         no run state: a stage whose view the invocation will reuse counts
         all the same."""
         roles = self._preflight_roles(past)
+        settings = self.role_settings
         pairs: dict[tuple[str | None, str | None], str] = {}
         for role in MODEL_ROLES:
             if role in roles:
-                effort, _model = self._engine_settings(role)
-                model = self._configured_model(role)[0]
+                effort, _model = settings.engine_settings(role)
+                model = settings.configured_model(role)[0]
                 pairs.setdefault((model, effort), role)
         return [(role, effort) for (_m, effort), role in pairs.items()]
 
@@ -1351,16 +1318,17 @@ class ScratchDriver:
             "cli_version"
         )
         problems: list[str] = []
+        settings = self.role_settings
         pairs = self._preflight_pairs(past)
         for index, (role, effort) in enumerate(pairs):
-            model = self._configured_model(role)[0]
+            model = settings.configured_model(role)[0]
             what = f"{model} ({role}, effort {effort or 'unset'})"
             try:
                 try:
                     engine = make_client(
                         self.llm,
                         effort=effort,
-                        model=self._engine_settings(role)[1],
+                        model=settings.engine_settings(role)[1],
                     )
                 except PassPaused as exc:
                     if isinstance(exc, UsageLimitReached):
@@ -1394,7 +1362,7 @@ class ScratchDriver:
                     f"the engine cannot run {what}: {exc.reason or exc}"
                 )
                 untried = [
-                    f"{self._configured_model(later)[0]} ({later})"
+                    f"{settings.configured_model(later)[0]} ({later})"
                     for later, _effort in pairs[index + 1 :]
                 ]
                 if untried:
@@ -1441,12 +1409,13 @@ class ScratchDriver:
     ) -> dict[str, Any]:
         """What the invocation records in run.json (docs/RUN_MANIFEST.md):
         settings and hashes, never a prompt or a document's content."""
+        slide_vision = self.slide_vision.configuration()
         return {
             "run_id": self.run_id,
             "mode": MODE,
             "project_stage": DEVELOPMENT_STAGE,
             "engine": {"name": self.llm, "cli_version": None},
-            "roles": self._roles(),
+            "roles": self.role_settings.manifest_roles(),
             "cache": None
             if self.cache_dir is None
             else os.path.abspath(self.cache_dir),
@@ -1465,18 +1434,7 @@ class ScratchDriver:
                 "refresh": list(self.refresh),
                 "epochs": dict(sorted(self.epochs.items())),
                 "chunk_concurrency": self.chunk_concurrency,
-                **(
-                    {
-                        "slide_vision": {
-                            owner: selection.configuration()
-                            for owner, selection in sorted(
-                                self.slide_vision.items()
-                            )
-                        }
-                    }
-                    if self.slide_vision
-                    else {}
-                ),
+                **({"slide_vision": slide_vision} if slide_vision else {}),
             },
             "documents": [
                 {
@@ -1627,17 +1585,9 @@ class ScratchDriver:
         if doc.dir in self._prepared:
             return
         doc.state.error = None
-        if doc.state.content_sha1 and doc.state.content_sha1 != doc.sha1:
-            self._set_aside(doc, "content changed")
-        elif doc.unrecorded:
-            self._set_aside(
-                doc,
-                "no derivations.json records what the files in its "
-                "directory were derived from"
-                if not doc.derivations.path.exists()
-                else "no state.json records the artifact the files in its "
-                "directory were made for",
-            )
+        why = set_aside_reason(doc)
+        if why is not None:
+            self._set_aside(doc, why)
         doc.dir.mkdir(parents=True, exist_ok=True)
         doc.derivations.begin()
         doc.state.content_sha1 = doc.sha1
@@ -2355,7 +2305,7 @@ class ScratchDriver:
             if role not in self.borrowed_engines:
                 raise ScratchRefused(f"no {role} engine is lent to this run")
             return self.borrowed_engines[role]
-        effort, model = self._engine_settings(role)
+        effort, model = self.role_settings.engine_settings(role)
         return self.resources.engine(
             role,
             engine=self.llm,
@@ -2375,51 +2325,27 @@ class ScratchDriver:
     def _close_engines(self) -> None:
         self.resources.close()
 
+    @property
+    def role_settings(self) -> RoleSettings:
+        """The model roles' settings, built from the run's engine, efforts,
+        extraction model, epochs and refreshed roles as they stand at each
+        read."""
+        return RoleSettings(
+            engine=self.llm,
+            extract_effort=self.extract_effort,
+            review_effort=self.review_effort,
+            extract_model=self.extract_model,
+            epochs=self.epochs,
+            refresh=self.refresh,
+        )
+
+    # the place and adjudication stages read a role's settings through the
+    # driver (RoleSettings.engine_settings and configured_model)
     def _engine_settings(self, role: str) -> tuple[str, str | None]:
-        """(effort, model override) for a role: transcribe, extract,
-        critique."""
-        if role == "critique":
-            return self.review_effort, None
-        if role == "extract":
-            return self.extract_effort, self.extract_model
-        return self.extract_effort, None
+        return self.role_settings.engine_settings(role)
 
     def _configured_model(self, role: str) -> tuple[str | None, str]:
-        """(model, where it is configured) for a role: its own model (the
-        extraction model), else $YIZKR_LLM_MODEL; None when neither names
-        one and the engine runs a default of its own, and None for a
-        borrowed engine, whose model is its caller's."""
-        if self.borrowed_engines is not None:
-            return None, "the borrowed engine"
-        _effort, model = self._engine_settings(role)
-        if model:
-            return model, "the extraction model (--extract-model)"
-        return os.environ.get(MODEL_VARIABLE) or None, f"${MODEL_VARIABLE}"
-
-    def _refuse_model_aliases(
-        self, roles: Sequence[str] = MODEL_ROLES
-    ) -> None:
-        """Refuse a run whose configuration names a model by an alias
-        (rundir.model_alias): the engine would choose the model, and
-        neither the run manifest nor the LLM cache's keys could say
-        which."""
-        refused = {}
-        for role in roles:
-            model, where = self._configured_model(role)
-            if model_alias(model):
-                refused.setdefault((where, model), []).append(role)
-        if refused:
-            raise ModelAliasRefused(
-                "; ".join(
-                    f"{where} names the model {model!r} for "
-                    f"{', '.join(roles)}, an alias"
-                    for (where, model), roles in refused.items()
-                )
-                + ". The engine resolves an alias to a model of its own "
-                "choosing, which neither the run manifest nor the LLM "
-                "cache's keys can name. Configure the full model id "
-                "instead, such as claude-sonnet-5."
-            )
+        return self.role_settings.configured_model(role)
 
     def _llm(self, role: str, doc: DocumentRun):
         """The engine for one role, as one document's stages see it
@@ -2762,11 +2688,9 @@ class ScratchDriver:
                     configuration["preparation"] = preparation_dependencies(
                         prepared
                     )
-                selection = self._slide_vision_request(doc)
-                if selection is not None:
-                    configuration["slide_vision"] = (
-                        self._slide_vision_dependencies(doc, selection)
-                    )
+                slide_vision = self.slide_vision.dependencies(doc)
+                if slide_vision is not None:
+                    configuration["slide_vision"] = slide_vision
                 if route == EXCERPT:
                     candidates = self._excerpt_candidates(doc)
                     if not candidates:
@@ -2778,13 +2702,14 @@ class ScratchDriver:
                     )
             if stage != "transcription" or route in {"vision", PAGED}:
                 role = descriptor.role
-                effort, _ = self._engine_settings(role)
-                model, _ = self._configured_model(role)
+                settings = self.role_settings
+                effort, _ = settings.engine_settings(role)
+                model, _ = settings.configured_model(role)
                 configuration.update(
-                    engine=self.llm,
+                    engine=settings.engine,
                     model=model,
-                    effort=effort if self.llm != "anthropic" else None,
-                    epoch=self.epochs.get(role, 0),
+                    effort=effort if settings.engine != "anthropic" else None,
+                    epoch=settings.epoch(role),
                 )
             if stage == "extraction":
                 from yizkr.pipeline.text_stages import ExtractionRequest
@@ -3086,79 +3011,6 @@ class ScratchDriver:
         """The document's source projection, as the write key reads it."""
         return self.containers.container_sources(doc)
 
-    def _slide_vision_request(
-        self, doc: DocumentRun, *, directory: Path | None = None
-    ) -> SlideVisionRequest | None:
-        selection = self.slide_vision.get(doc.sha1)
-        if selection is None:
-            return None
-        resets = doc.unrecorded or (
-            doc.state.content_sha1 and doc.state.content_sha1 != doc.sha1
-        )
-        route = (
-            route_transcription(doc.source, None)
-            if resets
-            else self._route(doc)
-        )
-        if doc.kind == "presentation" and route == "correction":
-            return None
-        if doc.kind != "presentation" or route != PAGED:
-            raise ScratchRefused("slide vision requires a paged PPTX source")
-        return selection.request(
-            directory
-            if directory is not None
-            else doc.dir / "slide-render-workspace",
-        )
-
-    def _slide_vision_dependencies(
-        self, doc: DocumentRun, request: SlideVisionRequest
-    ) -> dict[str, Any]:
-        from yizkr.pipeline.slide_reading import slide_vision_dependencies
-        from yizkr.pipeline.slide_renderer import SlideRenderError
-
-        try:
-            return slide_vision_dependencies(
-                doc.source,
-                self.containers.presentation(doc),
-                request,
-                excluded=self.containers.excluded,
-            )
-        except (OSError, ValueError, SlideRenderError) as exc:
-            raise ScratchRefused(
-                f"cannot inspect selected slide inputs: {exc}"
-            ) from exc
-
-    def _restore_slide_representations(self, doc: DocumentRun) -> None:
-        """Carry verified render bytes into the published source inventory."""
-        from yizkr.pipeline.slide_reading import (
-            resolve_slide_vision,
-            restore_slide_render_representations,
-        )
-        from yizkr.pipeline.slide_renders import inspect_slide_renders
-
-        request = self._slide_vision_request(doc)
-        if request is None:
-            return
-        content = self.containers.presentation(doc)
-        excluded = self.containers.excluded
-        request, _report = resolve_slide_vision(
-            doc.source, content, request, excluded=excluded
-        )
-        if request is None:
-            return
-        product = inspect_slide_renders(
-            doc.source,
-            request.directory,
-            excluded=excluded,
-            settings=request.settings,
-            prepared=content,
-        )
-        if product is None:
-            raise ValueError("slide render product is missing or stale")
-        restore_slide_render_representations(
-            content, product, request.directory, excluded=excluded
-        )
-
     def _step_batch(self, doc: DocumentRun) -> ClaimBatch:
         """Dispatch the batch producer declared by the document's plan."""
         producers = {
@@ -3276,7 +3128,7 @@ class ScratchDriver:
                 self.containers,
                 transcription=transcription,
                 restore_slides=functools.partial(
-                    self._restore_slide_representations, doc
+                    self.slide_vision.restore, doc
                 ),
             )
         self._views[memo] = transcription
@@ -3350,9 +3202,10 @@ class ScratchDriver:
         read from the file's own text (a PDF's text layer, a deck's slide
         XML) are the document's own text and are never checked. It is made
         again, too, when what it marks is not kept whole beside it
-        (`_reading_failure`). A transcription that passes carries the flag
-        of the check made now, or none (the first vision page's, for a
-        container read page by page),
+        (`_reading_failure`). A deck's is first checked against its slide
+        selection (SlideVision.reading_failure). A transcription that
+        passes carries the flag of the check made now, or none (the first
+        vision page's, for a container read page by page),
         since a check changed since it was made may flag it otherwise; the
         flag is no part of its content. It reads files only, and writes
         none."""
@@ -3365,33 +3218,9 @@ class ScratchDriver:
             media_page_count,
         )
 
-        if doc.kind == "presentation":
-            request = self._slide_vision_request(doc)
-            if request is not None:
-                from yizkr.pipeline.slide_reading import (
-                    slide_vision_reading_failure,
-                )
-                from yizkr.pipeline.slide_renderer import SlideRenderError
-
-                try:
-                    failure = slide_vision_reading_failure(
-                        doc.source,
-                        transcription,
-                        self.containers.presentation(doc),
-                        request,
-                        excluded=self.containers.excluded,
-                    )
-                except (OSError, ValueError, SlideRenderError) as exc:
-                    raise ScratchRefused(
-                        f"cannot inspect saved slide reading: {exc}"
-                    ) from exc
-                if failure is not None:
-                    return failure
-            elif any(
-                page.provenance.method == VISION
-                for page in transcription.pages or ()
-            ):
-                return "slide vision is no longer selected"
+        failure = self.slide_vision.reading_failure(doc, transcription)
+        if failure is not None:
+            return failure
 
         if is_pdf_input(doc.source):
             from yizkr.pipeline.transcribe import pdf_reading_failure
@@ -3576,7 +3405,7 @@ class ScratchDriver:
                         self.containers,
                         transcription=transcription,
                         restore_slides=functools.partial(
-                            self._restore_slide_representations, doc
+                            self.slide_vision.restore, doc
                         ),
                     )
                 if is_paged(transcription) and changed:
@@ -3601,14 +3430,12 @@ class ScratchDriver:
         )
         return result.transcription
 
-    def _transcribe(
-        self,
-        doc: DocumentRun,
-        method: str,
-        *,
-        slide_vision_directory: Path | None = None,
-    ):
-        """Construct a shared read request without publishing any products."""
+    def _transcribe(self, doc: DocumentRun, method: str):
+        """Construct a shared read request without publishing any products.
+
+        A deck's selected slides are rendered in the workspace its slide
+        selection gives the reading (SlideVision.reading), for as long as
+        the reading lasts."""
         from yizkr.pipeline.media_stages import (
             ExcerptReadRequest,
             MediaReadRequest,
@@ -3629,21 +3456,20 @@ class ScratchDriver:
                 )
             )
         if method in {PAGED, "vision"}:
-            return read_media(
-                MediaReadRequest(
-                    source=doc.source,
-                    route=method,
-                    expected_artifact=ArtifactRef(sha1=doc.sha1),
-                    language=self.language,
-                    fallback_language=self.fallback_language,
-                    prepared=self.containers.preparation(doc),
-                    excluded=self.containers.excluded,
-                    slide_vision=self._slide_vision_request(
-                        doc, directory=slide_vision_directory
+            with self.slide_vision.reading(doc) as slide_vision:
+                return read_media(
+                    MediaReadRequest(
+                        source=doc.source,
+                        route=method,
+                        expected_artifact=ArtifactRef(sha1=doc.sha1),
+                        language=self.language,
+                        fallback_language=self.fallback_language,
+                        prepared=self.containers.preparation(doc),
+                        excluded=self.containers.excluded,
+                        slide_vision=slide_vision,
                     ),
-                ),
-                client=functools.partial(self._llm, "transcribe", doc),
-            )
+                    client=functools.partial(self._llm, "transcribe", doc),
+                )
         if method not in {"text-file", "correction"}:
             raise ValueError(f"unknown transcription route: {method}")
         if method == "correction" and is_pdf_input(doc.source):
@@ -4047,21 +3873,6 @@ class ScratchDriver:
             f"  {doc.source.name}: {why}; the old directory is kept as "
             f"{kept.name}; re-ingesting"
         )
-
-    def _roles(self) -> dict[str, dict[str, Any]]:
-        """Each role as the run configures it, for the run manifest; the
-        role's engine client adds what it applies when it starts."""
-        roles = {}
-        for role in MODEL_ROLES:
-            effort, _model = self._engine_settings(role)
-            roles[role] = {
-                "model": self._configured_model(role)[0],
-                "effort": effort,
-                "epoch": self.epochs.get(role, 0),
-                "refresh": role in self.refresh,
-                "client": None,
-            }
-        return roles
 
     def run(self) -> int:
         with self._cancellation_scope():

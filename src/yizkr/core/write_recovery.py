@@ -34,9 +34,9 @@ if TYPE_CHECKING:
         RegistryBinding,
     )
     from yizkr.core.identity_migration import MigrationReceipt
+    from yizkr.core.review_records import Decision, MentionRevision
     from yizkr.core.reviewed_creation import ReviewedCreationAuthorization
     from yizkr.core.wiki import WikiPage
-    from yizkr.pipeline.identity_review import Decision, MentionRevision
 
 PREFIX = "Project:Yizkr write recovery/"
 GENERATION_PAGE = PREFIX + "generation"
@@ -1171,11 +1171,11 @@ class CreationRegistry:
     def record_application_receipt(self, receipt):
         """Publish exact support observed through an authoritative reread."""
         from yizkr.core.claim_applications import SupportReceipt
-        from yizkr.core.identity_assignments import record_digest
-        from yizkr.pipeline.assigned_support import (
+        from yizkr.core.exact_support import (
             SupportPayload,
             inspect_support,
         )
+        from yizkr.core.identity_assignments import record_digest
 
         receipt = SupportReceipt.model_validate(
             receipt.model_dump(mode="json")

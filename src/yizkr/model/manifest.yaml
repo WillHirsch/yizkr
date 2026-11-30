@@ -1018,12 +1018,17 @@ properties:
     datatype: wikibase-item
     accepts: [parentage_birth, parentage_adoptive, parentage_foster]
 
-# `entity_kind: true` marks an item the extractor may type a
-# document-mentioned entity as (ADR-0007 manifest pass). The extraction
-# prompt renders that set — and each kind's description — from here, so
-# this file stays the single place the offerable kinds are declared.
-# Artifact types, controlled-vocabulary values, and infrastructure
-# classes are real classes but are not entity kinds.
+# `entity_kind: true` marks an entity kind. An entity kind marked
+# `extracted: false` (`birth`, `death`) is one only a curator makes: the
+# kinds the extraction prompts let an entity be typed as leave it out,
+# batch validation refuses an entity of it, and a document's entity
+# manifest drops one. The item keys of the extraction and critique
+# prompts follow `offered`, not that mark, and still list both. The
+# extraction prompts take the other entity kinds from this file, and the
+# entity-manifest prompt (ADR-0007 manifest pass) also takes each kind's
+# description, so this file stays the one place the kinds extraction
+# makes are declared. Artifact types and infrastructure classes are
+# classes but are not entity kinds.
 # `entity_class: true` marks every other class of entities (an artifact
 # type, a time period, an infrastructure class). With the entity kinds,
 # these are the kind keys: named by its key, such an item is the class
