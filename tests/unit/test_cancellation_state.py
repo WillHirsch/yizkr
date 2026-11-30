@@ -14,7 +14,7 @@ from tests.unit.test_llmcache import (
     live_entries,
 )
 from tests.unit.test_registrar import PORTRAIT, FakeWiki
-from tests.unit.test_registrar import TestStepRegister as RegisterScenario
+from tests.unit.test_registrar import TestWriteRegistration as RegisterScenario
 from yizkr.core.cancellation import (
     Cancellation,
     RunCancelled,
@@ -258,7 +258,7 @@ def test_cancelled_stage_is_not_reported_done_failed_or_running(tmp_path):
 
 def test_registration_stops_before_the_next_effect(tmp_path, monkeypatch):
     wiki = FakeWiki()
-    orchestrator, _ = RegisterScenario.orchestrator(
+    orchestrator, registration, _ = RegisterScenario.orchestrator(
         tmp_path, wiki, [("portrait-1890s.png", PORTRAIT)]
     )
     (document,) = orchestrator.documents()
@@ -272,12 +272,12 @@ def test_registration_stops_before_the_next_effect(tmp_path, monkeypatch):
 
     monkeypatch.setattr(wiki, "upload_file", finish_upload_then_abort)
     with cancellation_scope(signal), pytest.raises(RunCancelled):
-        orchestrator._step_register(document)
+        registration.register(document)
     assert wiki.files
     assert wiki.writes == 0
     assert not wiki.entities
     # Cancellation does not undo the upload; a later attempt can reuse it.
     monkeypatch.setattr(wiki, "upload_file", upload)
-    qid = orchestrator._step_register(document)
+    qid = registration.register(document)
     assert qid in wiki.entities
     assert len(wiki.files) == 1

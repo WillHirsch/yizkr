@@ -1253,8 +1253,9 @@ class TestDocumentStageContract:
         monkeypatch.setattr(llm, "make_client", lambda *a, **k: engine)
 
         class Orch(IsolatedDriver):
-            def _step_register(self, doc):
-                return "Q23"
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.registration.register = lambda doc: "Q23"
 
             def _step_extract(self, doc, transcription):
                 return ClaimBatch.model_validate(

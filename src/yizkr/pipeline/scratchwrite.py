@@ -59,8 +59,8 @@ does not record, so the next invocation resets again, and writes every
 document afresh.
 
 **register** registers each document whose batch the write will take,
-through `ScratchDriver._step_register`: its artifact item, a deck's
-slides, and the image
+through the driver's `registration` (yizkr.pipeline.write_registration):
+its artifact item, a deck's slides, and the image
 sources of a deck or a PDF that its container inventory binds, each by
 the SHA-1 of its bytes, with registration's flags raised as alerts of
 the write. Its record keeps
@@ -908,7 +908,7 @@ def run_register(context: Any) -> list[str]:
             if doc.sha1 in record["documents"]:
                 continue
             try:
-                qid = driver._step_register(doc)
+                qid = driver.registration.register(doc)
             except Exception as exc:
                 failed += 1
                 record["failed"][doc.sha1] = type(exc).__name__
@@ -920,7 +920,7 @@ def run_register(context: Any) -> list[str]:
                 record["documents"][doc.sha1] = qid
                 # the derived media registered for it, which its captions
                 # may take as their subject (ADR-0039 §2.1)
-                media = driver.registered_media().get(doc.sha1)
+                media = driver.registration.media.get(doc.sha1)
                 if media:
                     record.setdefault("placed", {})[doc.sha1] = dict(media)
                 record["failed"].pop(doc.sha1, None)
@@ -1140,7 +1140,7 @@ def run_write(context: Any) -> list[str]:
                     "created_items": dict(result.created_items),
                 }
                 record["failed"].pop(doc.sha1, None)
-                context.driver._raise_flags(doc, result.flags)
+                context.driver.registration.raise_flags(doc, result.flags)
                 anomalies.written(context.run, doc, loops or [])
             state = save_state(client_of(context), run_id, key, epoch)
             record["revision"] = state["watermark"]["revision"]

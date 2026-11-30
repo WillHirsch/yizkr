@@ -296,7 +296,7 @@ Register checks the batch and map before creating its sources, then registers do
 
 Host-side state lives under the configured instance-state directory, outside `R`: `write/scratch-run.json` tracks run/key/epoch and instance revision/log watermarks, while `contents.json` records completed contents. Register, write and places verify that no intervening writer changed the instance. A fresh reset removes prior write-side records and place responses for the replaced instance. Each write-side stage records its own `record.json` in `R/corpus/<stage>/`.
 
-Implementation: [reset and registration stages](../src/yizkr/pipeline/scratchwrite.py), [instance state](../src/yizkr/core/instance.py), [reset](../src/yizkr/reset.py) and [registrar](../src/yizkr/pipeline/registrar.py).
+Implementation: [reset and registration stages](../src/yizkr/pipeline/scratchwrite.py), [instance state](../src/yizkr/core/instance.py), [reset](../src/yizkr/reset.py), [a document's registration at its write](../src/yizkr/pipeline/write_registration.py) and [registrar](../src/yizkr/pipeline/registrar.py).
 
 <a id="writing-accepted-claims-become-graph-statements"></a>
 

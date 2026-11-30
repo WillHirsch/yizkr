@@ -537,7 +537,8 @@ def test_a_caption_lands_on_the_image_its_container_registered(
         BOOKLET,
         batch(captioned(BOOKLET, TOP_OF_LETTER), captioned(BOOKLET, SHOP)),
     )
-    real = made.driver._step_register
+    registration = made.driver.registration
+    real = registration.register
 
     def registering(doc):
         qid = real(doc)
@@ -545,10 +546,10 @@ def test_a_caption_lands_on_the_image_its_container_registered(
             "Our Family from Germany — page 6, image 1",
             ("media_sha1", sha1(TOP_OF_LETTER), None),
         )
-        made.driver.registered_media()[doc.sha1] = {sha1(TOP_OF_LETTER): image}
+        registration.media[doc.sha1] = {sha1(TOP_OF_LETTER): image}
         return qid
 
-    monkeypatch.setattr(made.driver, "_step_register", registering)
+    monkeypatch.setattr(registration, "register", registering)
     made.past_the_barrier(until="write")
     placed = made.record("register")["placed"][booklet.sha1]
     image = placed[sha1(TOP_OF_LETTER)]
@@ -1161,7 +1162,7 @@ class TestTheGuard:
         """A document registration failed is not among those the write
         takes, yet the instance does not hold what the key makes until it
         is registered and written."""
-        real = run.driver._step_register
+        real = run.driver.registration.register
         extract, letter = run.documents
 
         def failing(doc):
@@ -1169,7 +1170,7 @@ class TestTheGuard:
                 raise ConnectionError("the wiki went away")
             return real(doc)
 
-        monkeypatch.setattr(run.driver, "_step_register", failing)
+        monkeypatch.setattr(run.driver.registration, "register", failing)
         run.past_the_barrier(until="write")
         assert run.record("register")["failed"] == {
             letter.sha1: "ConnectionError"
@@ -1178,7 +1179,7 @@ class TestTheGuard:
         assert set(record["documents"]) == {extract.sha1}
         assert not record.get("recorded")
         assert recorded_contents(run.wiki).key is None
-        monkeypatch.setattr(run.driver, "_step_register", real)
+        monkeypatch.setattr(run.driver.registration, "register", real)
         run.past_the_barrier()
         assert run.resets == 1
         assert run.record("register")["failed"] == {}
@@ -2092,14 +2093,14 @@ class TestProgress:
             batch(born(SHOP, 1914, local_id="leopold-shop")),
         )
         letter = run.documents[1]
-        real = run.driver._step_register
+        real = run.driver.registration.register
 
         def register(doc):
             if doc.sha1 == letter.sha1:
                 raise ConnectionError("the wiki went away")
             return real(doc)
 
-        monkeypatch.setattr(run.driver, "_step_register", register)
+        monkeypatch.setattr(run.driver.registration, "register", register)
         run.stage("reset")
         run.stage("register")
         events = progress_events(run, "register")

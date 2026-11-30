@@ -19,6 +19,7 @@ import re
 import struct
 import zipfile
 import zlib
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -93,7 +94,7 @@ from yizkr.pipeline.presentation import (
 )
 from yizkr.pipeline.report import build
 from yizkr.pipeline.rundir import exclusions_record
-from yizkr.pipeline.scratch import EXIT_OK, ScratchDriver
+from yizkr.pipeline.scratch import EXIT_OK
 from yizkr.pipeline.textlayer import png
 from yizkr.pipeline.transcribe import Transcription
 
@@ -1166,12 +1167,10 @@ class TestAGlobFollowsTheBytes:
         assert transcription_of(later).pages[0].images == []
         assert LETTER_SHA1 not in saved_sources(later.dir).sources
         wiki = FakeWiki()
-        orchestrator._client = wiki
+        registration = replace(orchestrator.registration, client=lambda: wiki)
         for name in ("library-talk-2018.pptx", "library-talk-2019.pptx"):
-            ScratchDriver._step_register(
-                orchestrator, document(orchestrator, name)
-            )
-        registered = orchestrator.registered_media()
+            registration.register(document(orchestrator, name))
+        registered = registration.media
         assert not any(LETTER_SHA1 in media for media in registered.values())
         assert LETTER_SHA1 not in wiki.files.values()
         assert not [
@@ -1336,11 +1335,11 @@ class TestAGlobFollowsTheBytes:
         later = document(again, "library-talk-2019.pptx")
         assert derived_transcription(later.dir, SHARED_LETTER_SHA1).exists()
         wiki = FakeWiki()
-        again._client = wiki
+        registration = replace(again.registration, client=lambda: wiki)
         for doc in again.documents():
             assert doc.state.status == BATCHED, doc.state.error
-            ScratchDriver._step_register(again, doc)
-        registered = again.registered_media()
+            registration.register(doc)
+        registered = registration.media
         assert not any(
             SHARED_LETTER_SHA1 in media for media in registered.values()
         )

@@ -3523,15 +3523,13 @@ class Run(IsolatedDriver):
         kwargs.setdefault("exclusions", ExclusionList())
         kwargs.setdefault("log", quiet)
         super().__init__(*args, **kwargs)
+        self.registration.register = lambda doc: "Q23"
         self.batch = batch if batch is not None else a_batch(entities=1)
         self.vision = vision
         self.findings = findings or {}
 
     def _llm(self, role, doc):
         return self.vision
-
-    def _step_register(self, doc):
-        return "Q23"
 
     def _step_extract(self, doc, transcription):
         return self._run_stage(doc, "extraction", lambda: self.batch)

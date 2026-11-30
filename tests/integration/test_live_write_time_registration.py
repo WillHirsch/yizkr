@@ -1,8 +1,8 @@
 """Live write-time registration (#103): the write's registration of a
-deck (`ScratchDriver._step_register`) registers the deck, its slides as
-page fragments, and its image from the record the stages before the write
-keep of it, each found or made by the SHA-1 of its media; a second write
-registers nothing new.
+deck (the scratch driver's WriteRegistration) registers the deck, its
+slides as page fragments, and its image from the record the stages before
+the write keep of it, each found or made by the SHA-1 of its media; a
+second write registers nothing new.
 
 Fictional synthetic media only (docs/EXAMPLES.md). The deck's image
 carries a marker of the session's own (conftest.fixture_mark), and the
@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import zipfile
+from dataclasses import replace
 
 import pytest
 
@@ -28,7 +29,7 @@ from tests.unit.test_presentation import (
     slide_xml,
 )
 from yizkr.core.corpus import ExclusionList
-from yizkr.pipeline import registrar, scratch
+from yizkr.pipeline import registrar, scratch, write_registration
 from yizkr.pipeline.scratch import ScratchDriver
 
 from .conftest import fictional_png, fixture_mark
@@ -40,7 +41,7 @@ FIXTURE = (
     "#103: the family firm's deck of three slides, the shop front on the "
     "first two"
 )
-SESSION = fixture_mark(FIXTURE, registrar, scratch)
+SESSION = fixture_mark(FIXTURE, registrar, scratch, write_registration)
 
 # the shop front at Brunnenring 35, on two slides of the family firm's deck
 SHOP_FRONT = fictional_png(f"yizkr live test #103: the shop front {SESSION}")
@@ -182,10 +183,12 @@ def test_the_write_registers_a_deck_its_slides_and_its_image(client, tmp_path):
             exclusions=ExclusionList(),
             log=lambda *args, **kwargs: lines.append(" ".join(args)),
         )
-        orchestrator._client = client
+        registration = replace(
+            orchestrator.registration, client=lambda: client
+        )
         (doc,) = orchestrator.documents()
         # the record of the deck's image is made when the write finds none
-        deck = orchestrator._step_register(doc)
+        deck = registration.register(doc)
         assert "  derived media: 1 registered" in lines
         return deck
 
