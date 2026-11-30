@@ -1,6 +1,8 @@
-"""What a lane stack keeps of the value shapes and text forms no other lane
-case writes, read back through fresh API reads, and a repeat of those
-writes that sends nothing.
+"""What a lane stack keeps of value shapes and text forms as the writer and
+the registrar send them, read back through fresh API reads, and a repeat of
+those writes that sends nothing. Other lane cases write unknown values, no
+values and dates of century precision only straight through
+WikibaseIntegrator, in the production-query and static-site fixtures.
 
 docs/MODELING.md ("Text storage and refusal boundaries") and
 src/yizkr/pipeline/text_storage.py give the forms and limits the writer and
