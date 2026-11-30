@@ -236,6 +236,11 @@ REQUIRED_CASES = (
         "test_static_site",
         "test_the_gallery_and_the_disagreement_report_show_the_fixture",
     ),
+    Case(
+        "queries",
+        "test_static_site",
+        "test_a_person_page_shows_each_values_sources_runs_and_rank",
+    ),
 )
 # Group names become Compose project suffixes and evidence folder names.
 GROUP_NAME = re.compile(r"[a-z][a-z0-9-]*")
