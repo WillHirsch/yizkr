@@ -1021,7 +1021,7 @@ properties:
 # `entity_kind: true` marks an entity kind. An entity kind marked
 # `extracted: false` (`birth`, `death`) is one only a curator makes: the
 # kinds the extraction prompts let an entity be typed as leave it out,
-# batch validation refuses an entity of it, and a chunk's entity
+# batch validation refuses an entity of it, and a document's entity
 # manifest drops one. The item keys of the extraction and critique
 # prompts follow `offered`, not that mark, and still list both. The
 # extraction prompts take the other entity kinds from this file, and the
