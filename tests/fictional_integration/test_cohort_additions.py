@@ -277,7 +277,7 @@ def _claim(store, request, registry, directory):
 
 def _retained_text_source(client, directory, target, old_support, monkeypatch):
     """A retained source uses saved products and recovers a lost receipt."""
-    from yizkr.pipeline import assigned_support
+    from yizkr.core import exact_support
     from yizkr.pipeline.assignment_writes import ApplicationInterrupted
 
     case = source_case("birth-extract-1938")
@@ -333,7 +333,7 @@ def _retained_text_source(client, directory, target, old_support, monkeypatch):
     products_dir = directory / "retained-text"
     marker = kept_path(client.config)
     assert not marker.exists() and not carries_kept_marker(client)
-    original_write = assigned_support.write_existing
+    original_write = exact_support.write_existing
     written = []
     attempted_receipts = []
 
@@ -415,9 +415,7 @@ def _retained_text_source(client, directory, target, old_support, monkeypatch):
                 ],
             )
             with monkeypatch.context() as patch:
-                patch.setattr(
-                    assigned_support, "write_existing", counted_write
-                )
+                patch.setattr(exact_support, "write_existing", counted_write)
                 patch.setattr(
                     CreationRegistry,
                     "record_application_receipt",
@@ -440,9 +438,7 @@ def _retained_text_source(client, directory, target, old_support, monkeypatch):
             )
             assert workflow.prepare() == products
             with monkeypatch.context() as patch:
-                patch.setattr(
-                    assigned_support, "write_existing", counted_write
-                )
+                patch.setattr(exact_support, "write_existing", counted_write)
                 recovered = workflow.apply_claims((0,))
             assert recovered.plan_id == stopped.value.plan_id
             assert len(written) == 1, "uncertain historical write was resent"

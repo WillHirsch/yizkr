@@ -33,6 +33,7 @@ from yizkr.pipeline.document_state import (
     DocumentRun,
     DocumentState,
     directory_names,
+    set_aside_reason,
 )
 from yizkr.pipeline.scratch import ScratchDriver
 
@@ -925,6 +926,56 @@ class TestUnrecordedDirectory:
         (copy,) = orchestrator.documents()
         assert copy.state.status == BATCHED
         assert this_run(orchestrator, "set-aside") == []
+
+
+class TestSetAsideReason:
+    """The one test of whether the driver sets a document's directory
+    aside, which the run, the slide selection and the estimate share: it
+    says why, as the set-aside event records it."""
+
+    def recorded(self, tmp_path) -> DocumentRun:
+        """A document whose directory a run left with its record, its
+        state and a view, read again."""
+        folder = letters(tmp_path)
+        doc = DocumentRun(folder / "a-letter.txt", tmp_path / "state")
+        doc.dir.mkdir(parents=True)
+        doc.derivations.begin()
+        doc.state.content_sha1 = doc.sha1
+        doc.save()
+        doc.transcription.write_text("{}")
+        return DocumentRun(doc.source, doc.dir.parent)
+
+    def test_a_directory_that_stands_or_is_not_there_yet_is_kept(
+        self, tmp_path
+    ):
+        doc = self.recorded(tmp_path)
+        assert set_aside_reason(doc) is None
+        new = DocumentRun(doc.source, tmp_path / "other-state")
+        assert set_aside_reason(new) is None
+
+    @pytest.mark.parametrize(
+        ("lost", "kept"),
+        [
+            ("derivations.json", "state.json"),
+            ("state.json", "derivations.json"),
+        ],
+    )
+    def test_files_nothing_records_are_named_by_the_record_they_lack(
+        self, tmp_path, lost, kept
+    ):
+        doc = self.recorded(tmp_path)
+        (doc.dir / lost).unlink()
+        why = set_aside_reason(DocumentRun(doc.source, doc.dir.parent))
+        assert lost in why and kept not in why
+
+    def test_changed_content_comes_before_a_lost_record(self, tmp_path):
+        doc = self.recorded(tmp_path)
+        doc.source.write_text(LETTERS["b-letter.txt"])
+        changed = DocumentRun(doc.source, doc.dir.parent)
+        assert set_aside_reason(changed) == "content changed"
+        (doc.dir / "derivations.json").unlink()
+        lost = DocumentRun(doc.source, doc.dir.parent)
+        assert set_aside_reason(lost) == "content changed"
 
 
 class TestTranscribeLanguage:

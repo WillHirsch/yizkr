@@ -11,6 +11,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from yizkr.core.exact_support import SupportPayload, same_statement
 from yizkr.core.identity_assignments import (
     AssignmentRevision,
     RegistryBinding,
@@ -84,8 +85,6 @@ class PlannedClaim(_Record):
 
     @model_validator(mode="after")
     def identity(self):
-        from yizkr.pipeline.assigned_support import SupportPayload
-
         decision = ClaimDecision.model_validate(self.decision)
         check_actor_time(decision.actor, decision.time)
         digest = record_digest(
@@ -231,8 +230,6 @@ def same_reviewed_scope(left: ApplicationPlan, right: ApplicationPlan) -> bool:
     assignments. A compatible reading's digest/offsets do not rewrite earlier
     graph reference evidence. Property bindings and graph values must agree.
     """
-    from yizkr.pipeline.assigned_support import same_statement
-
     if left.plan_id != right.plan_id or len(left.claims) != len(right.claims):
         return False
     return all(

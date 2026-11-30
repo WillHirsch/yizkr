@@ -34,8 +34,6 @@ CLI = "yizkr.cli"
 # pipeline from the lower layer.
 ALLOWED = {
     ("yizkr.core.instance", "yizkr.pipeline.rundir"),
-    ("yizkr.core.write_recovery", "yizkr.pipeline.assigned_support"),
-    ("yizkr.core.claim_applications", "yizkr.pipeline.assigned_support"),
 }
 
 

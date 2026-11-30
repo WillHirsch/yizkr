@@ -112,8 +112,8 @@ import math
 import shutil
 import sys
 import uuid
-from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field, replace
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -134,6 +134,7 @@ from yizkr.pipeline.document_state import (
     _findings,
     _unreadable_critique,
     route_transcription,
+    set_aside_reason,
 )
 from yizkr.pipeline.rundir import (
     _CLIENT_FIXED,
@@ -152,6 +153,7 @@ from yizkr.pipeline.scratch import (
     runs_in,
     runs_refusal,
 )
+from yizkr.pipeline.slide_vision import RenderWorkspace
 from yizkr.pipeline.stage_planning import (
     DOCUMENT_STAGES,
     PHASES,
@@ -536,15 +538,91 @@ def _why(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {exc}"
 
 
+class TemporarySlideWorkspace(RenderWorkspace):
+    """The estimate's render workspace (slide_vision.RenderWorkspace),
+    which leaves every run directory as it is. `fresh` says whether the
+    run starts a document afresh (Estimator._fresh). A selection that
+    picks none of a document's slides needs no workspace of its own, and
+    is given the saved one; otherwise:
+
+    - the dependency fingerprint observes the saved workspace, read only,
+      while the document's directory stands, and an empty temporary one
+      when the run starts the document afresh, since the run sets an
+      obsolete directory aside before it observes them;
+    - a reading renders in a temporary copy of the saved workspace, or in
+      an empty one for a document started afresh, so missing or damaged
+      renders can be made again to key its calls without repairing the
+      saved workspace. A saved workspace that is a symlink, or that holds
+      a symlink or a file that is not a regular one, is refused
+      (ValueError), as the run refuses it;
+    - the check of a saved reading reads the saved workspace."""
+
+    def __init__(self, fresh: Callable[[DocumentRun], bool]) -> None:
+        self.fresh = fresh
+
+    @contextlib.contextmanager
+    def observed(
+        self, doc: DocumentRun, selects: Callable[[], bool]
+    ) -> Iterator[Path]:
+        if not selects() or not self.fresh(doc):
+            yield self.saved(doc)
+            return
+        with TemporaryDirectory(prefix="yizkr-slide-estimate-") as directory:
+            yield Path(directory)
+
+    @contextlib.contextmanager
+    def reading(
+        self, doc: DocumentRun, selects: Callable[[], bool]
+    ) -> Iterator[Path]:
+        if not selects():
+            yield self.saved(doc)
+            return
+        saved = self.saved(doc)
+        with TemporaryDirectory(prefix="yizkr-slide-estimate-") as temporary:
+            workspace = Path(temporary) / "renders"
+            retained = not self.fresh(doc)
+            if retained and saved.is_symlink():
+                raise ValueError("slide render workspace is a symlink")
+            if retained and saved.exists():
+                if not saved.is_dir():
+                    raise ValueError(
+                        "slide render workspace is not a directory"
+                    )
+                for path in saved.rglob("*"):
+                    # Do not turn unsafe destinations into harmless missing
+                    # files: execution and estimation must both refuse them.
+                    if path.is_symlink():
+                        raise ValueError(
+                            "slide render workspace contains a symlink"
+                        )
+                    if path.is_dir():
+                        continue
+                    if not path.is_file():
+                        raise ValueError(
+                            "slide render workspace contains a nonregular file"
+                        )
+                    target = workspace / path.relative_to(saved)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(path, target)
+            yield workspace
+
+
 class Estimator(ScratchDriver):
     """Plans an invocation of a scratch run as the driver would, and
     counts its calls without making any (the module docstring says how).
-    It takes the driver's options. It neither holds nor writes the runs
+    It takes the driver's options but `slide_workspace`, which it sets
+    itself: a deck's selected slides are rendered in temporary workspaces
+    (TemporarySlideWorkspace). It neither holds nor writes the runs
     directory, the run or the cache, and runs no stage's side of the
     driver: no event, view, state or record is written."""
 
     def __init__(self, folder: Path, run_dir: Path, **options: Any) -> None:
-        super().__init__(folder, run_dir, **options)
+        super().__init__(
+            folder,
+            run_dir,
+            slide_workspace=TemporarySlideWorkspace(self._fresh),
+            **options,
+        )
         # each role's engine client, made as the driver makes it when the
         # role's first stale stage needs it, and its stand-in behind the
         # cache, which answers nothing
@@ -788,12 +866,9 @@ class Estimator(ScratchDriver):
 
     def _fresh(self, doc: DocumentRun) -> bool:
         """Whether every view of the document is made afresh: it has no
-        directory yet, or the driver sets its directory aside (_prepare)."""
-        if not doc.dir.is_dir():
-            return True
-        if doc.state.content_sha1 and doc.state.content_sha1 != doc.sha1:
-            return True
-        return doc.unrecorded
+        directory yet, or the driver sets its directory aside (_prepare,
+        document_state.set_aside_reason)."""
+        return not doc.dir.is_dir() or set_aside_reason(doc) is not None
 
     def _stands(
         self,
@@ -954,80 +1029,6 @@ class Estimator(ScratchDriver):
             volatile=TRANSCRIPTION_VOLATILE,
         ) != doc.derivations.content(doc.transcription.name)
         return made
-
-    def _slide_vision_dependencies(self, doc, request):
-        from yizkr.pipeline.slide_reading import resolve_slide_vision
-
-        try:
-            selected, _report = resolve_slide_vision(
-                doc.source,
-                self.containers.presentation(doc),
-                request,
-                excluded=self.containers.excluded,
-            )
-        except (OSError, ValueError) as exc:
-            raise ScratchRefused(
-                f"cannot inspect selected slide inputs: {exc}"
-            ) from exc
-        if selected is None or not self._fresh(doc):
-            return super()._slide_vision_dependencies(doc, request)
-        # Execution sets obsolete document directories aside before observing
-        # generation inputs; their render workspace cannot affect this plan.
-        with TemporaryDirectory(prefix="yizkr-slide-estimate-") as directory:
-            return super()._slide_vision_dependencies(
-                doc, replace(request, directory=Path(directory))
-            )
-
-    def _transcribe(self, doc: DocumentRun, method: str):
-        """Stage optional render products outside every persisted run folder.
-
-        Reuse the same admission and model-input preparation as execution.
-        Missing or damaged representations may be rebuilt to determine cache
-        keys, but estimates never repair the caller's render workspace.
-        """
-        request = self._slide_vision_request(doc)
-        if request is None:
-            return super()._transcribe(doc, method)
-        from yizkr.pipeline.slide_reading import resolve_slide_vision
-
-        selected, _report = resolve_slide_vision(
-            doc.source,
-            self.containers.presentation(doc),
-            request,
-            excluded=self.containers.excluded,
-        )
-        if selected is None:
-            return super()._transcribe(doc, method)
-        with TemporaryDirectory(prefix="yizkr-slide-estimate-") as temporary:
-            workspace = Path(temporary) / "renders"
-            retained = not self._fresh(doc)
-            if retained and request.directory.is_symlink():
-                raise ValueError("slide render workspace is a symlink")
-            if retained and request.directory.exists():
-                if not request.directory.is_dir():
-                    raise ValueError(
-                        "slide render workspace is not a directory"
-                    )
-                for path in request.directory.rglob("*"):
-                    # Do not turn unsafe destinations into harmless missing
-                    # files: execution and estimation must both refuse them.
-                    if path.is_symlink():
-                        raise ValueError(
-                            "slide render workspace contains a symlink"
-                        )
-                    if path.is_dir():
-                        continue
-                    if not path.is_file():
-                        raise ValueError(
-                            "slide render workspace contains a nonregular file"
-                        )
-                    relative = path.relative_to(request.directory)
-                    target = workspace / relative
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(path, target)
-            return super()._transcribe(
-                doc, method, slide_vision_directory=workspace
-            )
 
     def _extraction(
         self, doc: DocumentRun, fresh: bool, before: _Made
