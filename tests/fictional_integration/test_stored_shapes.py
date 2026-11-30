@@ -1,6 +1,6 @@
 """What a lane stack keeps of the value shapes and text forms no other lane
-case writes, read back through fresh API reads, and a repeat of every one
-of those writes that sends nothing.
+case writes, read back through fresh API reads, and a repeat of those
+writes that sends nothing.
 
 docs/MODELING.md ("Text storage and refusal boundaries") and
 src/yizkr/pipeline/text_storage.py give the forms and limits the writer and
@@ -16,7 +16,8 @@ and read what it keeps:
   Wikibase's own formatter (`wbformatvalue`) shows as the century;
 * the excerpts of a GEDCOM export that states no language, kept under
   `und`, and every code the adapter maps a GEDCOM language to, found among
-  the instance's monolingual languages;
+  the instance's monolingual languages; the export's birth between two
+  years keeps its bounds as qualifiers at year precision;
 * text sent decomposed (NFD), a monolingual value, a string qualifier, an
   external id, a page number and its excerpt, kept in NFC, each place a
   source gives a value its own reference block; the entity's RDF, served
@@ -39,14 +40,18 @@ and read what it keeps:
   tags a title that holds it and the writer refuses a value that holds it.
 
 Statement values are written through the map-bound writer (`write_mapped`
-over `BatchWriter`), and each case asserts what the graph holds, never what
-the writer reports. Terms are sent through registration
+over `BatchWriter`), and each case asserts what the graph holds, never the
+writer's counts or refusals; the fixtures take the items the writer made,
+and its run item, from its result. Terms are sent through registration
 (`Registrar.register_artifact`) and the place stage's run item
-(`places.ensure_places_run_item`). The last case repeats every write
-through a fresh client that counts what its session sends: it sends no
-write and the wiki gains no revision; the claims sent decomposed, given
-again in NFC by a later run, then add the later run's own item and
-nothing else.
+(`places.ensure_places_run_item`). The last case repeats every
+registration, run item and batch write through a fresh client that
+counts what its session sends: it sends no write and no request the count
+does not classify, and the wiki gains no revision. The two items written
+past the writer, through WikibaseIntegrator, are not written again, since
+each such write makes a new item. The claims sent decomposed, given again
+in NFC by a later run, then add one entity, the later run's own item, and
+change neither the source's item nor any of the statement batch's.
 
 The outcome for U+1E08F rests on the interpreter's Unicode tables (14.0.0
 on the locked Python 3.11) and on those of the wikibase/wikibase:7 image
@@ -350,13 +355,18 @@ def batch_content(source: str, agnes: str) -> dict:
                     "relative",
                     item(ida),
                     "Hildegard Löbig, Schwägerin der Verstorbenen",
+                    page,
                     qualifiers=[
                         {"property": "kinship_type", "value": string(kinship)}
                     ],
                 )
                 # the second ends in a line separator, which the instance
-                # refuses
-                for kinship in (nfd(KINSHIP), f"{KINSHIP}\N{LINE SEPARATOR}")
+                # refuses; on a page of its own, so that a copy of it
+                # written trimmed would add a reference block to the first
+                for page, kinship in (
+                    ("1", nfd(KINSHIP)),
+                    ("2", f"{KINSHIP}\N{LINE SEPARATOR}"),
+                )
             ),
             claim(
                 PEOPLE["klara"],
@@ -389,18 +399,24 @@ def batch_content(source: str, agnes: str) -> dict:
 
 
 # A GEDCOM export that states no language, as (here) Klara's tree gives
-# Rahel: born in 1871, her death stated with no date
-GEDCOM = """\
+# Rahel, under this module's prefix: born in 1871, and between 1870 and
+# 1872, whose bounds are year-precision qualifiers; her death stated with
+# no date
+GEDCOM = f"""\
 0 HEAD
 1 CHAR UTF-8
 0 @S1@ SOUR
 1 TITL Friedhof Flörburg, Grabregister
 0 @I1@ INDI
-1 NAME Rahel /Löbig/
+1 NAME {PREFIX}Rahel /Löbig/
 1 BIRT
 2 DATE 1871
 2 SOUR @S1@
 3 PAGE Blatt 3
+1 BIRT
+2 DATE BET 1870 AND 1872
+2 SOUR @S1@
+3 PAGE Blatt 4
 1 DEAT Y
 2 SOUR @S1@
 3 PAGE Blatt 12
@@ -502,7 +518,9 @@ def nina_content(source: str) -> dict:
 class CountingClient(WikiClient):
     """A fresh client that counts each request its session sends by kind,
     where the client sends its edits, uploads and guard requests, and each
-    write by what it writes (tests/fixtures/fake_wikibase.py, `account`)."""
+    write by what it writes (tests/fixtures/fake_wikibase.py, `account`).
+    The count knows the edits, item writes and uploads as writes; a request
+    of an action it does not classify is one it may not see writing."""
 
     def __init__(self, config) -> None:
         super().__init__(config)
@@ -516,6 +534,13 @@ class CountingClient(WikiClient):
     def writes(self) -> Counter:
         """What the requests sent so far asked the wiki to write."""
         return self.log.totals()[1]
+
+    def unclassified(self) -> list[str]:
+        """The kinds of the requests sent so far whose action the count
+        does not classify (wbsetlabel or wbmergeitems, say)."""
+        return sorted(
+            kind for kind in self.log.totals()[0] if kind.startswith("other:")
+        )
 
 
 def put(folder: Path, name: str, data: bytes) -> Path:
@@ -935,8 +960,31 @@ def test_a_gedcom_export_without_a_language_is_kept_undetermined(
         for block in statement.get("references", [])
         for snak in block["snaks"].get(properties["transcription_excerpt"], [])
     ]
-    assert len(languages) == 2
+    assert len(languages) == 3
     assert set(languages) == {UNDETERMINED}
+    # the birth between two years: the first of them, its bounds kept as
+    # qualifiers at year precision
+    births = sorted(
+        (
+            born["mainsnak"]["datavalue"]["value"]["time"],
+            [
+                (key, value["time"], value["precision"])
+                for key in ("earliest_date", "latest_date")
+                for value in qualifier_values(client, born, key)
+            ],
+        )
+        for born in statements(client, gedcom.rahel, "date_of_birth")
+    )
+    assert births == [
+        (
+            "+1870-00-00T00:00:00Z",
+            [
+                ("earliest_date", "+1870-00-00T00:00:00Z", 9),
+                ("latest_date", "+1872-00-00T00:00:00Z", 9),
+            ],
+        ),
+        ("+1871-00-00T00:00:00Z", []),
+    ]
     # and so does every code the adapter maps a GEDCOM language to
     accepted = client.api_get(
         {
@@ -979,6 +1027,18 @@ def test_text_sent_decomposed_is_kept_in_nfc_each_page_its_own_block(
     (relative,) = statements(client, items["hildegard"], "relative")
     assert relative["mainsnak"]["datavalue"]["value"]["id"] == items["ida"]
     assert qualifier_values(client, relative, "kinship_type") == [nfc(KINSHIP)]
+    # and the kinship_type ending in U+2028, cited to page 2, left
+    # nothing: the statement holds no block of that page
+    assert blocks(client, relative) == [
+        {
+            "stated_in": [source.qid],
+            "page_number": ["1"],
+            "transcription_excerpt": [
+                "Hildegard Löbig, Schwägerin der Verstorbenen"
+            ],
+        },
+        {"inferred_from_extraction_run": [written.run]},
+    ]
     (identifier,) = statements(client, items["town"], "whg_place_id")
     assert identifier["mainsnak"]["datavalue"]["value"] == nfc(IDENTIFIER)
     # The API gives every text back in NFC, so only the entity's RDF, served
@@ -1172,11 +1232,14 @@ def test_a_repeated_write_through_a_fresh_client_sends_no_edit(
     assert adapted == gedcom.batch
     write(client, folder, adapted, gedcom.export)
     assert client.writes() == Counter()
+    assert client.unclassified() == []
     assert watermark(client) == before
 
     # the claims sent decomposed, given again in NFC by a later run: they
     # find their items and statements and add nothing to them, not even
-    # the later run's block; its run is a new item, and the only one
+    # the later run's block; its run is a new item, and the only new
+    # entity. Pages other than entities', such as the creation records
+    # the run item's mint writes, are not compared.
     entities = set(client.list_entity_ids())
     kept = sorted({source.qid, *written.items.values()})
     revisions = client.entity_revisions(kept)

@@ -8,8 +8,9 @@ to the value Wikibase stores and the one the query service serves, and on
 to what the site shows and the span the report compares. It also pins the
 rule the extraction prompts carry, and the refusal of a century given in
 another count. The required lane checks the value stored and Wikibase's
-own display of it (tests/fictional_integration/test_stored_shapes.py),
-and the rest on a real query service: the report's span in
+own display of it (tests/fictional_integration/test_stored_shapes.py,
+test_quantities_and_a_century_are_kept_as_wikibase_counts_them), and the
+rest on a real query service: the report's span in
 tests/fictional_integration/test_production_queries.py, and the site's
 name for the value served in
 tests/fictional_integration/test_static_site.py. A date before the common

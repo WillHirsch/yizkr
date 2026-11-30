@@ -13,8 +13,7 @@ A fictional fixture from the example universe (docs/EXAMPLES.md) writes:
 * a hypothetical "der selige Felix": Felix's date of death of unknown
   value alone, which releases him; and the same for a person whose one
   such statement a curator deprecated, who stays possibly living;
-* a curator's "no value" date of death, which releases no one, and is
-  never matched against an unknown value, either way;
+* a curator's "no value" date of death, which releases no one;
 * Eugen's age at death, "73 Jahre", alone, which releases him (Q1);
 * the 1958 letter's "вдова Вашего покойного брата Рудольфа": Nina
   widowed and her marriage to Rudolf `ended_by_death_of` him, which
@@ -22,9 +21,9 @@ A fictional fixture from the example universe (docs/EXAMPLES.md) writes:
   is possibly living, and keeps Rudolf.
 
 The first write is made again and writes no copy: the writer compares
-snak types, so an unknown value finds its own statement and never a
-curator's "no value". A curator-made death event still releases its
-principal (Q5): test_live_event_privacy.py covers it.
+snak types, so an unknown value finds its own statement. A curator-made
+death event still releases its principal (Q5):
+test_live_event_privacy.py covers it.
 
 Each source is registered with a fictional PNG of its own
 (register_fictional), and every item's label carries the session's

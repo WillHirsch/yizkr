@@ -122,7 +122,8 @@ REQUIRED_CASES = (
         "test_stored_shapes",
         "test_a_character_python_does_not_know_is_kept_in_the_instances_order",
     ),
-    # Last of the module: it repeats every write the cases above made.
+    # Last of the module: it repeats every registration, run item and
+    # batch write the cases above made.
     Case(
         "assignments",
         "test_stored_shapes",
