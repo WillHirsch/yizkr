@@ -41,11 +41,14 @@ recordless.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
+import itertools
 import json
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
-from pathlib import Path
+from datetime import UTC, datetime, timedelta
+from pathlib import Path, PurePosixPath
 
 import pytest
 
@@ -69,19 +72,32 @@ from tests.unit.test_scratch import (
 from yizkr.claims import ClaimBatch, EntityRecord, ItemValue, TimeValue
 from yizkr.cli import build_parser
 from yizkr.model.schema import load_manifest
-from yizkr.pipeline import chunking, clustering, llm, scratch
-from yizkr.pipeline.container_inventory import read_inventory
+from yizkr.pipeline import (
+    adjudication,
+    chunking,
+    clustering,
+    llm,
+    run_provenance,
+    scratch,
+)
+from yizkr.pipeline.container_inventory import (
+    CONTAINER_INVENTORY,
+    read_inventory,
+)
 from yizkr.pipeline.container_sources import project_sources
 from yizkr.pipeline.critique import entries, sheet_notes
 from yizkr.pipeline.document_state import (
     BATCH_VOLATILE,
     EXCERPT,
     PDF,
+    DocumentRun,
     document_kind,
 )
 from yizkr.pipeline.extract import run_metadata, salvage_valid_claims
 from yizkr.pipeline.gedcom import parse_gedcom
 from yizkr.pipeline.presentation import (
+    DERIVED_MEDIA_DIR,
+    DERIVED_TRANSCRIPTION,
     derived_transcription,
     unpack_pptx,
     unread_reason,
@@ -1061,6 +1077,166 @@ def view_hashes(runs: Scratch, run: Path) -> dict[str, tuple]:
     return found
 
 
+# Why a field is set aside when a run made again over the same folder from
+# the cache is held to the first byte for byte: the field records when its
+# file was made, or by which run. Any other difference is a fault of
+# determinism.
+WHEN = "records when the file was made"
+BY_WHICH_RUN = "records by which run the file was made"
+# The batch records a digest of the document's transcription as a whole
+# (stages.content_hash), and its extraction stage a dependency hash over
+# that digest: each changes with the times the transcription records of its
+# own making, and both lie in extraction_run.provenance, which
+# document_state.BATCH_VOLATILE leaves out of a batch's content.
+TRANSCRIPTION_MADE = (
+    "digests the transcription, which records when the transcription was made"
+)
+# the times of a process record kept under `provenance`
+MADE = {
+    "provenance.started_at": WHEN,
+    "provenance.ended_at": WHEN,
+    "provenance.stages[*].started_at": WHEN,
+    "provenance.stages[*].ended_at": WHEN,
+}
+# the times a batch records of its extraction
+BATCH_MADE = {
+    "extraction_run.started_at": WHEN,
+    **{f"extraction_run.{path}": why for path, why in MADE.items()},
+}
+# the fields set aside in each kind of file, by their paths: keys joined by
+# dots, a list's items by their index, [*] for any index
+SET_ASIDE = {
+    # a transcription, the document's or that of an image it places
+    "reading": MADE,
+    # the batch of a document with no transcription: the export's
+    "batch": BATCH_MADE,
+    "transcribed batch": {
+        **BATCH_MADE,
+        "extraction_run.provenance.metadata.dependencies"
+        ".transcription_sha256": TRANSCRIPTION_MADE,
+        "extraction_run.provenance.stages[1].dependency_hash": (
+            TRANSCRIPTION_MADE
+        ),
+    },
+    # identity-map.json and adjudication.json
+    "clustering": {
+        **MADE,
+        "provenance.metadata.producer_run_id": BY_WHICH_RUN,
+        "provenance.metadata.producer_run_manifest_sha256": BY_WHICH_RUN,
+    },
+}
+# what stands in the raw text for the value of a field set aside
+SET_ASIDE_VALUE = b'"(set aside)"'
+# the time the provenance clock of a run made again starts from (remade)
+CLOCK_START = datetime(2026, 1, 1, 12, tzinfo=UTC)
+
+
+def leaves(value, path: str = "") -> Iterable[tuple[str, object]]:
+    """Each scalar of a parsed JSON value, by its path: keys joined by
+    dots, a list's items by their index."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield from leaves(item, f"{path}.{key}" if path else key)
+    elif isinstance(value, list):
+        for at, item in enumerate(value):
+            yield from leaves(item, f"{path}[{at}]")
+    else:
+        yield path, value
+
+
+def file_kind(doc: DocumentRun, relative: str) -> str | None:
+    """The kind of a document's file, by its path in the document's state
+    directory, whose fields SET_ASIDE names; None for a file that must be
+    the same byte for byte."""
+    path = PurePosixPath(relative)
+    if doc.dir / relative == doc.batch:
+        return "transcribed batch" if doc.transcription.exists() else "batch"
+    if relative == doc.transcription.name or (
+        path.parent.as_posix() == DERIVED_MEDIA_DIR
+        and path.name.endswith(DERIVED_TRANSCRIPTION)
+    ):
+        return "reading"
+    return None
+
+
+def without_set_aside(
+    was: bytes, now: bytes, fields: Iterable[str]
+) -> tuple[bytes, bytes]:
+    """Two runs' bytes of one JSON file, each with the value of every field
+    `fields` names replaced in its raw text. Each field must be found, at
+    the same paths, in both runs and differ between them, so that the list
+    is exact; and each value replaced must occur in the raw text exactly as
+    often as fields named hold it, so that nothing else is replaced. A
+    file with no field set aside is returned as it is."""
+    if not fields:
+        return was, now
+    found = [dict(leaves(json.loads(raw))) for raw in (was, now)]
+    named: set[str] = set()
+    for field in fields:
+        shape = re.escape(field).replace(r"\[\*\]", r"\[\d+\]")
+        paths = [
+            {path for path in held if re.fullmatch(shape, path)}
+            for held in found
+        ]
+        assert paths[0], f"{field} is not in the file"
+        assert paths[0] == paths[1], field
+        named |= paths[0]
+    for path in named:
+        assert found[0][path] != found[1][path], f"{path} does not differ"
+    replaced = []
+    for raw, held in zip((was, now), found, strict=True):
+        for value in {held[path] for path in named}:
+            assert isinstance(value, str), (value, named)
+            holding = {path for path, other in held.items() if other == value}
+            assert holding <= named, holding - named
+            encoded = json.dumps(value).encode()
+            assert raw.count(encoded) == len(holding), value
+            raw = raw.replace(encoded, SET_ASIDE_VALUE)
+        replaced.append(raw)
+    return replaced[0], replaced[1]
+
+
+def written(directory: Path, leaving: Iterable[Path] = ()) -> dict[str, bytes]:
+    """The bytes of every file under a directory, by its path in it, but
+    the files `leaving` names."""
+    left = set(leaving)
+    return {
+        path.relative_to(directory).as_posix(): path.read_bytes()
+        for path in sorted(directory.rglob("*"))
+        if path.is_file() and path not in left
+    }
+
+
+def document_files(doc: DocumentRun) -> dict[str, bytes]:
+    """What a document's stages wrote in its state directory: every file
+    but its state.json, the document's run state rather than a view, which
+    records where its run's files lie and digests its batch whole; and its
+    container inventory, compared in a test of its own
+    (test_a_run_made_again_writes_the_same_container_inventory)."""
+    return written(doc.dir, (doc.state_path, doc.dir / CONTAINER_INVENTORY))
+
+
+@pytest.fixture
+def remade(runs, fixed_capture, monkeypatch) -> tuple[Path, Path]:  # noqa: F811
+    """Two runs over the same copy of the corpus through one LLM cache, the
+    second answered wholly from it. The module holds the provenance clock
+    still (fixed_capture), which would stamp both runs' process records
+    with the same times; here it moves on by a second each time it is read,
+    from the first run into the second, so each process record the second
+    run makes is stamped later than any the first made."""
+    ticks = itertools.count(1)
+    monkeypatch.setattr(
+        run_provenance,
+        "now",
+        lambda: CLOCK_START + timedelta(seconds=next(ticks)),
+    )
+    first = runs.run("first")
+    second = runs.run("second")
+    assert events(second, "call") == []
+    assert events(second, "cache-miss") == []
+    return first, second
+
+
 def recorded_chunk_prompt(instruction: str = "") -> str:
     """A request naming the narrative and all its assigned entities."""
     recorded = answers.RECORDED[fc.NARRATIVE]
@@ -1183,6 +1359,130 @@ class TestReuse:
         ]
         assert read_jsonl(second / ALERTS) == []
         assert runs.refused.asked == []
+
+    def test_a_run_made_again_writes_the_same_bytes(self, runs, remade):
+        """A run made again over the same folder, every call answered from
+        the cache, writes each document's files and the clustering stage's
+        outputs byte for byte as the first run wrote them, but for the
+        fields SET_ASIDE names in each kind of file, which record when the
+        file was made or by which run. Those set aside in a batch are among
+        the fields BATCH_VOLATILE leaves out of a batch's content."""
+        first, second = remade
+        was = runs.views(first)
+        compared: set[Path] = set()
+        for name, doc in runs.views(second).items():
+            files = document_files(doc)
+            before = document_files(was[name])
+            assert set(files) == set(before), name
+            for relative, data in files.items():
+                kind = file_kind(doc, relative)
+                left, right = without_set_aside(
+                    before[relative], data, SET_ASIDE[kind] if kind else ()
+                )
+                assert left == right, f"{name}: {relative}"
+                compared.add(doc.dir / relative)
+            assert set(doc.views) <= compared, name
+            if doc.transcription.exists():
+                # the batch's digest of the transcription is of the
+                # transcription whole, its times included
+                batch = json.loads(files[doc.batch.name])
+                provenance = batch["extraction_run"]["provenance"]
+                assert provenance["metadata"]["dependencies"][
+                    "transcription_sha256"
+                ] == content_hash(json.loads(files[doc.transcription.name]))
+        assert all(
+            any(
+                field == volatile or field.startswith(volatile + ".")
+                for volatile in BATCH_VOLATILE
+            )
+            for kind in ("batch", "transcribed batch")
+            for field in SET_ASIDE[kind]
+        )
+        stage = CORPUS_DIR, clustering.STAGE
+        outputs = written(second.joinpath(*stage))
+        before = written(first.joinpath(*stage))
+        assert set(outputs) == set(before)
+        assert {clustering.IDENTITY_MAP, adjudication.RECORD} <= set(outputs)
+        for relative, data in outputs.items():
+            left, right = without_set_aside(
+                before[relative], data, SET_ASIDE["clustering"]
+            )
+            assert left == right, relative
+        assert (
+            json.loads(outputs[clustering.IDENTITY_MAP])["hash"]
+            == json.loads(before[clustering.IDENTITY_MAP])["hash"]
+        )
+
+    @pytest.mark.xfail(
+        strict=True,
+        raises=AssertionError,
+        reason="a container inventory records, for an image of its "
+        "container read by vision, the SHA-256 of that reading's raw "
+        "bytes, which hold the times of the reading's own making, so a run "
+        "made again from the cache records another digest for a reading "
+        "the same in all else (#1016)",
+    )
+    def test_a_run_made_again_writes_the_same_container_inventory(
+        self, runs, remade
+    ):
+        first, second = remade
+        was = runs.views(first)
+        inventories = {
+            name: (was[name].dir, doc.dir)
+            for name, doc in runs.views(second).items()
+            if (doc.dir / CONTAINER_INVENTORY).exists()
+        }
+        _premise(fc.DECK in inventories, "the deck has a container inventory")
+        for directories in inventories.values():
+            held = [
+                dict(
+                    leaves(
+                        json.loads(
+                            (directory / CONTAINER_INVENTORY).read_bytes()
+                        )
+                    )
+                )
+                for directory in directories
+            ]
+            differing = {
+                path
+                for path in held[0].keys() | held[1].keys()
+                if path not in held[0]
+                or path not in held[1]
+                or held[0][path] != held[1][path]
+            }
+            _premise(
+                all(
+                    re.fullmatch(
+                        r"parts\[\d+\]\.reading\.product_sha256", path
+                    )
+                    for path in differing
+                ),
+                "the inventories differ in no field but a reading's "
+                "product_sha256",
+            )
+            # each digest names the reading it is of beside it, in the
+            # reading outcome's `product`
+            _premise(
+                all(
+                    hashlib.sha256(
+                        (
+                            directory / fields[path.removesuffix("_sha256")]
+                        ).read_bytes()
+                    ).hexdigest()
+                    == fields[path]
+                    for path in differing
+                    for directory, fields in zip(
+                        directories, held, strict=True
+                    )
+                ),
+                "where the runs' digests of a reading differ, each is the "
+                "SHA-256 of the reading its run wrote",
+            )
+        for name, (before, after) in inventories.items():
+            assert (before / CONTAINER_INVENTORY).read_bytes() == (
+                after / CONTAINER_INVENTORY
+            ).read_bytes(), name
 
     def test_invoking_the_run_again_reuses_every_view(self, runs):
         run = runs.run("first")
