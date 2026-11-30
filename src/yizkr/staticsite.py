@@ -29,15 +29,18 @@ A person page shows, beside each of the person's own values, its rank
 where that is preferred or deprecated, and lists each `stated in` block
 of its statement: its artifact, a page fragment under its whole, with
 the place in it and the excerpt the block records, as the artifact's
-page shows a block. Apart from its sources, it lists each run item its
-statement's process blocks cite, once each, described from that item's
-own statements alone (docs/RUN_PROVENANCE.md, "Recorded facts"): what
-its record says of review, the models its stages record and the day each
+page shows a block, except that a block whose only locator is a
+source-part locator, which is not shown, reads "a part of the artifact"
+(ARTIFACT_PART), where the artifact's page reads it as the artifact as a
+whole. Apart from its sources, it lists each run item its statement's
+process blocks cite, once each, described from that item's own
+statements alone (docs/RUN_PROVENANCE.md, "Recorded facts"): what its
+record says of review, the models its stages record and the day each
 stage started. No source is paired with a run, since the graph records
 no such pairing. A value whose statement cites no run item reads
 "curator", unless it is an identity link, whose origin the page's
-identity section lists; one with no `stated in` block says that it
-cites no source.
+identity section lists. A value with no `stated in` block that cites a
+run item or reads "curator" says that it cites no source.
 
 Design constraints:
 
@@ -2910,8 +2913,9 @@ class SiteBuilder:
         artifact, linked to the artifact's page where the site builds one
         (a page fragment's whole, under which ``place_html`` names the
         fragment), and where in it the block cites it, as the artifact's
-        page shows the block; ARTIFACT_PART for a block whose only locator
-        is a source-part locator, which is not shown."""
+        page shows the block, except ARTIFACT_PART for a block whose only
+        locator is a source-part locator, which is not shown and which the
+        artifact's page reads as WHOLE_ARTIFACT."""
         named = esc(block.label or block.artifact)
         if block.artifact in self.artifact_qids:
             named = (
