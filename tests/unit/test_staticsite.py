@@ -20,6 +20,7 @@ import pytest
 import yaml
 
 from tests.fixtures import example_universe as u
+from tests.unit.site_cells import source_cell
 from tests.unit.test_backup import FACTS
 from tests.unit.test_disagreement import (
     CARD,
@@ -245,43 +246,6 @@ def qualifier_cells(*qualifiers: tuple[str, str, str]) -> str:
             )
         )
         for key, value, precision in qualifiers
-    )
-
-
-def source_cell(
-    reference: str,
-    source: str,
-    label: str = "",
-    *,
-    whole: str = "",
-    whole_label: str = "",
-    page: str = "",
-    printed: str = "",
-    region: str = "",
-    excerpt: str = "",
-    language: str = "",
-    located: bool = False,
-) -> str:
-    """A `stated in` block as STATEMENTS_QUERY gives it
-    (staticsite.SOURCE_CELL): its reference node, its source by QID and
-    label, a fragment's whole by QID and label, its page, printed page,
-    region and excerpt with the excerpt's language, percent-encoded as
-    ENCODE_FOR_URI encodes them, and "1" where it holds a source-part
-    locator, space-separated."""
-
-    def encoded(text: str) -> str:
-        return urllib.parse.quote(text, safe="")
-
-    return " ".join(
-        (
-            encoded(f"http://wikibase.example/reference/{reference}"),
-            source,
-            encoded(label),
-            whole,
-            encoded(whole_label),
-            *map(encoded, (page, printed, region, excerpt, language)),
-            "1" if located else "",
-        )
     )
 
 
@@ -4466,6 +4430,10 @@ GUSTAV_LOEBIG = "Q1201"
 SOURCED = {"birth-extract-1938": "Q1202", "naturalisation-1952": "Q1203"}
 # a page fragment of the extract, which has no page of its own
 EXTRACT_PAGE = "Q1204"
+# the booklet, and the letter's image it embeds on its page 6
+GUSTLS_BOOKLET, GUSTLS_IMAGE = "Q1205", "Q1206"
+# where on the letter's image it names Gustav, as a percentage box
+REGION = "10%,30%,60%,8%"
 GUSTAVS_BIRTHS = {
     source: assertion
     for assertion in u.about("gustav-loebig", "date_of_birth")
@@ -4486,6 +4454,14 @@ MANIFEST_PROPERTIES = load_manifest().properties
 
 def title(source: str) -> str:
     return UNIVERSE[source].title
+
+
+def nickname(source: str) -> u.Assertion:
+    """The nickname `source` gives Gustav."""
+    (said,) = [
+        a for a in u.about("gustav-loebig", "nickname") if a.source == source
+    ]
+    return said
 
 
 def birth_cell(source: str, reference: str = "", **locators) -> str:
@@ -4807,7 +4783,8 @@ class TestEachValuesProvenance:
     @pytest.mark.parametrize(
         "rows",
         [
-            # an item that states only its kind
+            # an item that states only its `instance of`, which the run
+            # items' query does not read
             run_rows("Q1301"),
             # a stage that records no model and no start
             run_rows("Q1301", ("extraction", "unknown", "", "")),
@@ -4865,6 +4842,134 @@ class TestEachValuesProvenance:
             "page 2 of the extract; page number: 2</span>"
         ) in entry
         assert EXTRACT_PAGE not in entry
+
+    def test_a_block_shows_its_printed_page_and_image_region(
+        self, tmp_path, vocabulary
+    ):
+        # Gustav's nickname as the booklet gives it on its page 6, which
+        # is printed as page 4, and as the letter's image gives it, at a
+        # region of the image
+        booklet, image = (
+            nickname("family-booklet-2011"),
+            nickname("letter-excerpt-1939"),
+        )
+        statements = [
+            gustavs(
+                "s1",
+                source_cell(
+                    "r1",
+                    GUSTLS_BOOKLET,
+                    title("family-booklet-2011"),
+                    page="6",
+                    printed="4",
+                    excerpt=booklet.excerpt,
+                    language="en",
+                ),
+                runs=("Q1301",),
+                prop="nickname",
+                value=literal(booklet.value),
+            ),
+            gustavs(
+                "s2",
+                source_cell(
+                    "r2",
+                    GUSTLS_IMAGE,
+                    title("letter-excerpt-1939"),
+                    region=REGION,
+                    excerpt=image.excerpt,
+                    language="de",
+                ),
+                runs=("Q1301",),
+                prop="nickname",
+                value=literal(image.value),
+            ),
+        ]
+        page = gustavs_page(tmp_path, vocabulary, statements)
+        entries = values(page, MANIFEST_PROPERTIES["nickname"].label)
+        label = {
+            key: MANIFEST_PROPERTIES[key].label
+            for key in (
+                "page_number",
+                "printed_page_number",
+                "relative_position_within_image",
+            )
+        }
+        assert sorted(spans(e, "source")[0] for e in entries) == sorted(
+            [
+                f"{title('family-booklet-2011')}, {label['page_number']}: 6; "
+                f"{label['printed_page_number']}: 4: {booklet.excerpt}",
+                f"{title('letter-excerpt-1939')}, "
+                f"{label['relative_position_within_image']}: {REGION}: "
+                f"{image.excerpt}",
+            ]
+        )
+
+    def test_a_block_with_two_values_of_a_locator_is_one_block(
+        self, tmp_path, vocabulary
+    ):
+        # the query gives a cell for each value of each locator of a
+        # block; the page joins them by their reference node, each value
+        # once
+        source = "birth-extract-1938"
+        also = "ein Knabe geboren worden sei"
+        assert also in UNIVERSE[source].text
+        cells = [
+            birth_cell(source, "r1"),
+            source_cell(
+                "r1",
+                SOURCED[source],
+                title(source),
+                page="1",
+                excerpt=also,
+                language=UNIVERSE[source].lang,
+            ),
+        ]
+        page = gustavs_page(
+            tmp_path, vocabulary, [gustavs("s1", *cells, runs=("Q1301",))]
+        )
+        (entry,) = values(page)
+        birth = GUSTAVS_BIRTHS[source].excerpt
+        assert spans(entry, "source") == [
+            f"{title(source)}, page number: 1: {birth} {also}"
+        ]
+        assert entry.count(f'<q lang="{UNIVERSE[source].lang}">') == 2
+
+    def test_what_the_graph_gives_a_value_is_escaped_and_kept_whole(
+        self, tmp_path, vocabulary
+    ):
+        # a source's label, an excerpt, a model, a stage and a scratch run
+        # as the graph gives them, with characters HTML must escape and
+        # those the query's cells encode or split on
+        source = "birth-extract-1938"
+        label = f"{title(source)} <b>|~ & 50%</b>"
+        excerpt = f"<i>{GUSTAVS_BIRTHS[source].excerpt}</i> | 50% ~ 1919"
+        cell = source_cell(
+            "r1",
+            SOURCED[source],
+            label,
+            page="1",
+            excerpt=excerpt,
+            language=UNIVERSE[source].lang,
+        )
+        rows = run_rows(
+            "Q1301", ("<stage>", "model", "<model>", STARTED), scratch="<run>"
+        )
+        page = gustavs_page(
+            tmp_path,
+            vocabulary,
+            [gustavs("s1", cell, runs=("Q1301",))],
+            rows,
+        )
+        (entry,) = values(page)
+        assert spans(entry, "source") == [
+            f"{label}, page number: 1: {excerpt}"
+        ]
+        assert spans(entry, "process") == [
+            "process Q1301: machine-extracted, unratified scratch run <run>; "
+            "model <model>; <stage> started 2026-10-06"
+        ]
+        for markup in ("<b>", "<i>", "<stage>", "<model>", "<run>"):
+            assert markup not in entry
 
     def test_a_run_with_no_source_block_says_it_cites_no_source(
         self, tmp_path, vocabulary
@@ -4961,21 +5066,33 @@ class TestEachValuesProvenance:
     def test_the_run_items_are_read_only_with_their_vocabulary(
         self, tmp_path, vocabulary
     ):
+        # where the vocabulary lacks a property the run items' query reads,
+        # the page takes nothing from the run item's statements and still
+        # lists the run item the value cites
         properties, items = vocabulary
-        lacking = {
-            key: pid
-            for key, pid in properties.items()
-            if key != "process_started_at"
-        }
-        for given, reads in ((properties, 1), (lacking, 0)):
-            sent = []
-            SiteBuilder(
-                config(),
-                tmp_path / "site",
-                run=lambda query, sent=sent: sent.append(query) or [],
-                vocabulary=(given, items),
-            ).build()
-            assert len([q for q in sent if "?stageStarted" in q]) == reads
+        lacking = (
+            {
+                key: pid
+                for key, pid in properties.items()
+                if key != "process_started_at"
+            },
+            items,
+        )
+        rows = run_rows("Q1301", EXTRACTION, kind="batch-write-context")
+        statement = gustavs(
+            "s1", birth_cell("birth-extract-1938"), runs=("Q1301",)
+        )
+        for n, (given, recorded) in enumerate(
+            [
+                (vocabulary, f"model {MODEL}; extraction started 2026-10-06"),
+                (lacking, "no model recorded; no start recorded"),
+            ]
+        ):
+            page = gustavs_page(tmp_path / str(n), given, [statement], rows)
+            (entry,) = values(page)
+            assert spans(entry, "process") == [
+                f"process Q1301: {NOT_SAYING}; {recorded}"
+            ]
 
 
 class TestTheFrame:

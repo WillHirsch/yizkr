@@ -15,6 +15,7 @@ import re
 import pytest
 import yaml
 
+from tests.unit.site_cells import source_cell
 from tests.unit.test_staticsite import (
     ARTIFACTS,
     RESPONSES,
@@ -23,7 +24,6 @@ from tests.unit.test_staticsite import (
     literal,
     property_id,
     qualifier_cells,
-    source_cell,
     time_literal,
     uri,
 )
