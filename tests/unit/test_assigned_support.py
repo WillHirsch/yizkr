@@ -13,16 +13,15 @@ from wikibaseintegrator.wbi_exceptions import MWApiError
 from tests.unit.test_pipeline import CLAIMS, MEDIA_SHA1
 from tests.unit.test_run_statements import PROPERTIES, ProvenanceWiki
 from yizkr.claims import Claim
-from yizkr.pipeline import assigned_support
-from yizkr.pipeline.assigned_support import (
+from yizkr.core import exact_support
+from yizkr.core.exact_support import (
     StaleSupport,
     SupportPayload,
     SupportRefused,
     apply_support,
     inspect_support,
-    prepare_support,
-    resolve_artifacts,
 )
+from yizkr.pipeline.assigned_support import prepare_support, resolve_artifacts
 from yizkr.pipeline.writer import BatchWriter
 
 
@@ -344,7 +343,7 @@ def test_stale_revision_refuses_even_when_support_is_already_complete(case):
 def test_server_revision_conflict_is_not_retried(case, monkeypatch):
     requested = payload(case)
     state = inspect_support(case.wiki, requested)
-    original = assigned_support.write_existing
+    original = exact_support.write_existing
     attempts = []
 
     def competing_write(target, *, summary):
@@ -356,7 +355,7 @@ def test_server_revision_conflict_is_not_retried(case, monkeypatch):
         attempts.append(target.lastrevid)
         return original(target, summary=summary)
 
-    monkeypatch.setattr(assigned_support, "write_existing", competing_write)
+    monkeypatch.setattr(exact_support, "write_existing", competing_write)
     with pytest.raises(MWApiError, match="stale item"):
         apply_support(
             case.wiki, requested, state.revision, "fictional conflict"
@@ -372,13 +371,13 @@ def test_lost_success_response_can_be_read_back_without_duplicate_write(
     case, monkeypatch
 ):
     requested = payload(case)
-    original = assigned_support.write_existing
+    original = exact_support.write_existing
 
     def lost_response(target, *, summary):
         original(target, summary=summary)
         raise OSError("fictional response lost after commit")
 
-    monkeypatch.setattr(assigned_support, "write_existing", lost_response)
+    monkeypatch.setattr(exact_support, "write_existing", lost_response)
     with pytest.raises(OSError, match="response lost"):
         apply(case, requested)
     observed = inspect_support(case.wiki, requested)

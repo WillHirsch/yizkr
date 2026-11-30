@@ -24,16 +24,16 @@ from yizkr.core.claim_applications import (
     plan_identity,
     same_reviewed_scope,
 )
+from yizkr.core.exact_support import (
+    SupportPayload,
+    apply_support,
+    inspect_support,
+)
 from yizkr.core.identity_assignments import RegistryBinding, record_digest
 from yizkr.core.instance import require_retained_code
 from yizkr.core.provenance import RecordRef
 from yizkr.core.write_recovery import CreationRegistry
-from yizkr.pipeline.assigned_support import (
-    SupportPayload,
-    apply_support,
-    inspect_support,
-    prepare_support,
-)
+from yizkr.pipeline.assigned_support import prepare_support
 from yizkr.pipeline.claim_review import (
     PreparedClaimReview,
     pin_claim_review,
