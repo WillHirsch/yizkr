@@ -44,8 +44,9 @@ the writer reports. Terms are sent through registration
 (`Registrar.register_artifact`) and the place stage's run item
 (`places.ensure_places_run_item`). The last case repeats every write
 through a fresh client that counts what its session sends: it sends no
-write and the wiki gains no revision; the same batch given in NFC by a
-later run then adds its own run item and nothing else.
+write and the wiki gains no revision; the claims sent decomposed, given
+again in NFC by a later run, then add the later run's own item and
+nothing else.
 
 The outcome for U+1E08F rests on the interpreter's Unicode tables (14.0.0
 on the locked Python 3.11) and on those of the wikibase/wikibase:7 image
@@ -592,6 +593,10 @@ class Registration:
     description: str
     qid: str
 
+    @property
+    def sha1(self) -> str:
+        return ArtifactRef.from_path(self.path).sha1
+
 
 def register(registrar, path, kind, title, description=DESCRIPTION):
     made = registrar.register_artifact(path, kind, title, description)
@@ -670,9 +675,15 @@ class Written:
     run: str
 
 
-def write(client, folder: Path, batch: ClaimBatch, identity=None):
+def write(client, folder, batch, cited: Registration, identity=None):
+    """Write `batch` with the map `identity`, or its own, through the
+    map-bound writer, given the source it cites as just registered."""
     return write_mapped(
-        BatchWriter(client, record_dir=folder / "records"),
+        BatchWriter(
+            client,
+            artifact_qids={cited.sha1: cited.qid},
+            record_dir=folder / "records",
+        ),
         batch,
         identity=identity,
     )
@@ -682,11 +693,9 @@ def write(client, folder: Path, batch: ClaimBatch, identity=None):
 def written(fictional_client, source, folder) -> Written:
     """The batch of statement values, written once."""
     agnes = curator_no_value(fictional_client, source.qid)
-    batch = ClaimBatch.model_validate(
-        batch_content(ArtifactRef.from_path(source.path).sha1, agnes)
-    )
+    batch = ClaimBatch.model_validate(batch_content(source.sha1, agnes))
     identity = mapped(batch)
-    result = write(fictional_client, folder, batch, identity)
+    result = write(fictional_client, folder, batch, source, identity)
     items = {**result.created_items, "agnes": agnes}
     return Written(batch, identity, items, result.run_qid)
 
@@ -709,7 +718,7 @@ def gedcom(fictional_client, registrar, folder) -> Gedcom:
         f"{PREFIX}Klara's tree of the Löbigs",
     )
     batch = adapt_gedcom(GEDCOM, artifact=ArtifactRef.from_path(path)).batch
-    result = write(fictional_client, folder, batch)
+    result = write(fictional_client, folder, batch, export)
     return Gedcom(export, batch, result.created_items["i1"])
 
 
@@ -823,11 +832,9 @@ def marked(fictional_client, registrar, source, folder) -> Marked:
         )
     )
     made = frozenset(set(client.list_entity_ids()) - before)
-    batch = ClaimBatch.model_validate(
-        nina_content(ArtifactRef.from_path(source.path).sha1)
-    )
+    batch = ClaimBatch.model_validate(nina_content(source.sha1))
     identity = mapped(batch)
-    result = write(client, folder, batch, identity)
+    result = write(client, folder, batch, source, identity)
     nina = Written(batch, identity, dict(result.created_items), result.run_qid)
     return Marked(direct, letters, made, nina)
 
@@ -1156,29 +1163,33 @@ def test_a_repeated_write_through_a_fresh_client_sends_no_edit(
             == qid
         )
     for batch in (written, marked.nina):
-        write(client, folder, batch.batch, batch.identity)
+        write(client, folder, batch.batch, source, batch.identity)
     # the export adapted again: the same batch but for its run's time
     adapted = adapt_gedcom(
         gedcom.export.path.read_text(encoding="utf-8"),
         artifact=ArtifactRef.from_path(gedcom.export.path),
     ).batch.model_copy(update={"extraction_run": gedcom.batch.extraction_run})
     assert adapted == gedcom.batch
-    write(client, folder, adapted)
+    write(client, folder, adapted, gedcom.export)
     assert client.writes() == Counter()
     assert watermark(client) == before
 
-    # the same batch, every text of it in NFC, as a later run gives it: it
-    # finds every item and statement and adds nothing to them, not even its
-    # run's block; its run is a new item, and the only one
+    # the claims sent decomposed, given again in NFC by a later run: they
+    # find their items and statements and add nothing to them, not even
+    # the later run's block; its run is a new item, and the only one
     entities = set(client.list_entity_ids())
     kept = sorted({source.qid, *written.items.values()})
     revisions = client.entity_revisions(kept)
-    content = written.batch.model_dump(mode="json")
+    claims = [
+        claim
+        for claim in written.batch.model_dump(mode="json")["claims"]
+        if in_form(claim, "NFC") != claim
+    ]
+    assert len(claims) == 6
     later = ClaimBatch.model_validate(
-        in_form({**content, "extraction_run": LATER}, "NFC")
+        in_form({"extraction_run": LATER, "claims": claims}, "NFC")
     )
-    assert later != written.batch
-    run = write(client, folder, later, written.identity).run_qid
+    run = write(client, folder, later, source, written.identity).run_qid
     assert set(client.list_entity_ids()) - entities == {run}
     assert client.entity_revisions(kept) == revisions
     assert client.writes()["item-create"] == 1
