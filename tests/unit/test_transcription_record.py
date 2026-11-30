@@ -550,11 +550,10 @@ class TestTheCheckReadsTheRecord:
         assert (check.passed, check.failure) == (False, TOO_SHORT)
 
     def test_a_verdict_names_the_check_that_reads_the_record(self):
-        """The check's version rose when it began reading the record, so
-        a verdict tells the record's check from the wording's."""
-        assert CHECK_VERSION == 3
+        """A verdict on a record names the version of the check that
+        read it."""
         check, _record = check_answer(record_answer(CAPTION), pages=1)
-        assert check.version == 3
+        assert check.version == CHECK_VERSION
 
 
 class FakeClient:

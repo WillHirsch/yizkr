@@ -100,8 +100,10 @@ judges a transcription, whether freshly made, kept or imported, calls
 its record if it has one) rather than keeping patterns of its own. The
 step has its own name and version (`CHECK_STAGE`, `CHECK_VERSION`), which
 each verdict records: a change to what it fails or flags on (a signature,
-its tier, the floor, the page count, the record, or the tool errors)
-bumps `CHECK_VERSION`. No key needs it. The transcribers check every
+its tier, the floor, the page count, which media it takes for a PDF read
+whole, the record, or the tool errors) bumps `CHECK_VERSION`, whether the
+change is in `check_transcription` or in what `media_page_count` and
+`is_pdf` give it. No key needs it. The transcribers check every
 output they return, whether the engine made it in this call or the LLM
 cache kept it from an earlier one, and the orchestrator checks every
 transcription view it reuses (ADR-0032 §1), so a stricter check applies
@@ -142,7 +144,7 @@ from yizkr.pipeline.transcription_record import (
 )
 
 CHECK_STAGE = "transcription-check"
-CHECK_VERSION = 3
+CHECK_VERSION = 4
 
 # The fewest letters or digits per page a transcription of two or more
 # pages may hold; see the module docstring for why it is this low.
