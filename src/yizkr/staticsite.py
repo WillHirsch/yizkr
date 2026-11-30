@@ -2,7 +2,7 @@
 
 `yizkr publish-site` renders the graph into a self-contained static
 site: person pages showing EVERY attributed value side by side with
-its source label (R6/ADR-0002 — never silently pick one), a date of
+its provenance (R6/ADR-0002 — never silently pick one), a date of
 death of unknown value as "died (date not stated)", beside the dated
 ones, each "died by" date the shared derivation gives (yizkr.died_by,
 ADR-0040 §2.4), labelled as derived, each union the person takes part
@@ -25,6 +25,23 @@ carry coordinates. A death event a curator makes that states no date
 shows as "died (date not stated)" with its sources on its principal's
 page and timeline (ADR-0040 Q5).
 
+A person page shows, beside each of the person's own values, its rank
+where that is preferred or deprecated, and lists each `stated in` block
+of its statement: its artifact, a page fragment under its whole, with
+the place in it and the excerpt the block records, as the artifact's
+page shows a block, except that a block whose only locator is a
+source-part locator, which is not shown, reads "a part of the artifact"
+(ARTIFACT_PART), where the artifact's page reads it as the artifact as a
+whole. Apart from its sources, it lists each run item its statement's
+process blocks cite, once each, described from that item's own
+statements alone (docs/RUN_PROVENANCE.md, "Recorded facts"): what its
+record says of review, the models its stages record and the day each
+stage started. No source is paired with a run, since the graph records
+no such pairing. A value whose statement cites no run item reads
+"curator", unless it is an identity link, whose origin the page's
+identity section lists. A value with no `stated in` block that cites a
+run item or reads "curator" says that it cites no source.
+
 Design constraints:
 
 * Generates FROM THE LIVE ENDPOINT (curator decision): the site
@@ -43,6 +60,8 @@ Design constraints:
   on the same host.
 * Pure functions over query results: the SPARQL runner is injectable,
   so rendering is unit-testable offline.
+* Every page's header states that each value is one interpretation of
+  one source at one point in time (FRAME).
 * An instance that holds a development-stage scratch run says so on
   every page (ADR-0025 §1): when a run item states `unratified scratch
   run`, each page's header names the scratch runs the instance holds,
@@ -221,13 +240,70 @@ QUALIFIER_CELL = """\
       AS ?qualifierCell)
 """
 
+# each `stated in` block of the statement ?st as one cell, for GROUP_CONCAT
+# with separator "|": eleven fields separated by spaces, the block's
+# reference node; its source's QID and English label; the QID and English
+# label of the whole a page fragment is part of, "" for a source that is
+# no fragment; its page number, printed page number, image region and
+# excerpt, and the excerpt's language; and "1" where it holds a
+# source-part locator, "" where it does not. The locator is read as a flag
+# alone, so its values add no rows, and it is never shown. All but the
+# QIDs and the flag are percent-encoded (ENCODE_FOR_URI), as QUALIFIER_CELL
+# encodes its fields, so no field holds a space or a "|" of its own;
+# read_source_blocks reads them back. A block with two values of one
+# locator gives a cell for each, which the reader joins by their reference
+# node.
+SOURCE_CELL = """\
+    ?st prov:wasDerivedFrom ?reference .
+    ?reference pr:{stated_in} ?source .
+    OPTIONAL {{
+      ?source rdfs:label ?sourceName . FILTER(LANG(?sourceName) = "en")
+    }}
+    OPTIONAL {{
+      ?source wdt:{instance_of} wd:{artifact_fragment} ;
+              wdt:{part_of} ?whole .
+      OPTIONAL {{
+        ?whole rdfs:label ?wholeName . FILTER(LANG(?wholeName) = "en")
+      }}
+    }}
+    OPTIONAL {{ ?reference pr:{page_number} ?blockPage . }}
+    OPTIONAL {{ ?reference pr:{printed_page_number} ?blockPrinted . }}
+    OPTIONAL {{
+      ?reference pr:{relative_position_within_image} ?blockRegion .
+    }}
+    OPTIONAL {{ ?reference pr:{transcription_excerpt} ?blockExcerpt . }}
+    BIND(IF(EXISTS {{ ?reference pr:{source_part_locator} [] }}, "1", "")
+         AS ?partLocated)
+    BIND(
+      CONCAT(ENCODE_FOR_URI(STR(?reference)), " ",
+             STRAFTER(STR(?source), "/entity/"), " ",
+             ENCODE_FOR_URI(COALESCE(STR(?sourceName), "")), " ",
+             COALESCE(STRAFTER(STR(?whole), "/entity/"), ""), " ",
+             ENCODE_FOR_URI(COALESCE(STR(?wholeName), "")), " ",
+             ENCODE_FOR_URI(COALESCE(STR(?blockPage), "")), " ",
+             ENCODE_FOR_URI(COALESCE(STR(?blockPrinted), "")), " ",
+             ENCODE_FOR_URI(COALESCE(STR(?blockRegion), "")), " ",
+             ENCODE_FOR_URI(COALESCE(STR(?blockExcerpt), "")), " ",
+             ENCODE_FOR_URI(COALESCE(LANG(?blockExcerpt), "")), " ",
+             ?partLocated)
+      AS ?sourceCell)
+"""
+
 # every statement about every person the roster lists (``{people}``, as
-# above): value, time precision, sources, qualifiers (QUALIFIER_CELL) —
-# the raw material of the plural-by-default person page
+# above), one row a statement, so the site's count of statements is theirs:
+# its value, time precision and rank; each `stated in` block (SOURCE_CELL);
+# the QIDs of the run items its `inferred from extraction run` blocks cite,
+# "|"-separated, read apart (RUN_ITEMS_QUERY) so their stages do not
+# multiply its rows; whether one of its blocks is an identity origin, one
+# that cites an `identity decision record` (?identityLinked); and its
+# qualifiers (QUALIFIER_CELL) — the raw material of the plural-by-default
+# person page
 STATEMENTS_QUERY = (
     """\
-SELECT ?person ?prop ?propLabel ?st ?value ?valueLabel ?precision
-       (GROUP_CONCAT(DISTINCT ?sourceLabel; separator="|") AS ?sources)
+SELECT ?person ?prop ?propLabel ?st ?value ?valueLabel ?precision ?rank
+       ?identityLinked
+       (GROUP_CONCAT(DISTINCT ?sourceCell; separator="|") AS ?sourceCells)
+       (GROUP_CONCAT(DISTINCT ?runItem; separator="|") AS ?runItems)
        (GROUP_CONCAT(DISTINCT ?qualifierCell; separator="|")
         AS ?qualifierCells)
 WHERE {{
@@ -237,7 +313,10 @@ WHERE {{
         wikibase:statementProperty ?ps ;
         rdfs:label ?propLabel .
   FILTER(LANG(?propLabel) = "en")
-  ?st ?ps ?value .
+  ?st ?ps ?value ;
+      wikibase:rank ?rank .
+  BIND(EXISTS {{ ?st prov:wasDerivedFrom/pr:{identity_record} [] }}
+       AS ?identityLinked)
   OPTIONAL {{
     ?value rdfs:label ?valueLabelRaw . FILTER(LANG(?valueLabelRaw) = "en")
   }}
@@ -248,11 +327,13 @@ WHERE {{
     ?valueNode wikibase:timePrecision ?precision .
   }}
   OPTIONAL {{
-    ?st prov:wasDerivedFrom ?reference .
-    ?reference pr:{stated_in} ?source .
-    ?source rdfs:label ?sourceLabelRaw . FILTER(LANG(?sourceLabelRaw) = "en")
-    BIND(CONCAT(STRAFTER(STR(?source), "/entity/"), "~", ?sourceLabelRaw)
-         AS ?sourceLabel)
+"""
+    + SOURCE_CELL
+    + """\
+  }}
+  OPTIONAL {{
+    ?st prov:wasDerivedFrom/pr:{inferred_from_extraction_run} ?runTarget .
+    BIND(STRAFTER(STR(?runTarget), "/entity/") AS ?runItem)
   }}
   OPTIONAL {{
 """
@@ -260,7 +341,8 @@ WHERE {{
     + """\
   }}
 }}
-GROUP BY ?person ?prop ?propLabel ?st ?value ?valueLabel ?precision
+GROUP BY ?person ?prop ?propLabel ?st ?value ?valueLabel ?precision ?rank
+         ?identityLinked
 ORDER BY ?person ?propLabel
 """
 )
@@ -729,6 +811,45 @@ SCRATCH_RUNS_QUERY = """\
 SELECT DISTINCT ?run WHERE {{ ?item wdt:{scratch_run} ?run . }}
 """
 
+# what each run item that an `inferred from extraction run` block cites
+# records of its process, in the statements its process record projects
+# onto it (docs/RUN_PROVENANCE.md, "Recorded facts"): its run-level process
+# kind, its unratified mark and its scratch run, and a row for each of its
+# stages with the stage's process kind, model identifier and start, a UTC
+# ISO 8601 string. Nothing is read from the item's label or description.
+RUN_ITEMS_QUERY = """\
+SELECT ?process ?processKind ?unratified ?scratchRun ?stage ?stageKind
+       ?stageModel ?stageStarted
+WHERE {{
+  {{
+    SELECT DISTINCT ?process
+    WHERE {{ [] pr:{inferred_from_extraction_run} ?process . }}
+  }}
+  OPTIONAL {{ ?process wdt:{process_kind} ?processKind . }}
+  OPTIONAL {{ ?process wdt:{unratified_run} ?unratified . }}
+  OPTIONAL {{ ?process wdt:{scratch_run} ?scratchRun . }}
+  OPTIONAL {{
+    ?process p:{run_stage} ?stageStatement .
+    ?stageStatement ps:{run_stage} ?stage .
+    OPTIONAL {{ ?stageStatement pq:{process_kind} ?stageKind . }}
+    OPTIONAL {{ ?stageStatement pq:{model_identifier} ?stageModel . }}
+    OPTIONAL {{ ?stageStatement pq:{process_started_at} ?stageStarted . }}
+  }}
+}}
+"""
+# the properties RUN_ITEMS_QUERY reads, by manifest key
+RUN_ITEM_PROPERTIES = frozenset(
+    {
+        "inferred_from_extraction_run",
+        "process_kind",
+        "unratified_run",
+        "scratch_run",
+        "run_stage",
+        "model_identifier",
+        "process_started_at",
+    }
+)
+
 # the newest revision of an entity the query service has taken in
 NEWEST_REVISION_QUERY = """\
 PREFIX schema: <http://schema.org/>
@@ -760,6 +881,13 @@ dl.statements dt { font-family: system-ui, sans-serif; font-size: .8rem;
 dl.statements dd { margin: .25rem 0 .25rem 1rem; }
 .source { color: var(--muted); font-size: .85em; }
 .source::before { content: " — per "; }
+.process { color: var(--muted); font-size: .85em; }
+.process::before { content: " — "; }
+.rank { font-family: system-ui, sans-serif; font-size: .7rem;
+        color: var(--muted); border: 1px solid var(--muted);
+        border-radius: .6rem; padding: 0 .45rem; vertical-align: middle; }
+.frame { font-family: system-ui, sans-serif; font-size: .8rem;
+         color: var(--muted); margin: 0 0 1rem; }
 .qualifiers { color: var(--muted); font-size: .85em; font-style: italic; }
 ul.roster { columns: 2; list-style: none; padding: 0; }
 ul.roster li { margin: .15rem 0; break-inside: avoid; }
@@ -800,6 +928,14 @@ def esc(text: str) -> str:
     return html.escape(text, quote=True)
 
 
+# what every page's header says each value is, whether or not the instance
+# holds a scratch run
+FRAME = (
+    "Each value shown here is one interpretation of one source at one "
+    "point in time."
+)
+
+
 def scratch_notice(runs: list[str]) -> str:
     """The header that says the instance holds a development-stage scratch
     run, naming each one whose run items it holds; "" for none."""
@@ -816,12 +952,15 @@ def scratch_notice(runs: list[str]) -> str:
 
 
 def page(title: str, body: str, root: str = "", notice: str = "") -> str:
+    """A page of the site: its navigation, the header's FRAME and
+    `notice`, then `body`."""
     return (
         '<!doctype html>\n<html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         f"<title>{esc(title)}</title>"
         f'<link rel="stylesheet" href="{root}style.css"></head><body>'
         + NAV.format(root=root)
+        + f'<p class="frame">{esc(FRAME)}</p>'
         + notice
         + body
         + "<footer>Generated by <code>yizkr publish-site</code> from the "
@@ -1198,6 +1337,200 @@ def prompt_code(value: str) -> str:
     return f'<code title="{esc(value)}">{esc(shown)}</code>'
 
 
+# how a reference block reads where it cites no place in its artifact, and,
+# on a person page, where its only locator is a source-part locator, which
+# is not shown
+WHOLE_ARTIFACT = "the artifact as a whole"
+ARTIFACT_PART = "a part of the artifact"
+
+
+@dataclass
+class SourceBlock:
+    """One `stated in` block of a statement, as SOURCE_CELL's cells give
+    it: the artifact it cites, by QID and English label, a page fragment
+    by its whole; ``place``, each of its locators as ``place_html`` reads
+    a block (the fragment by its English label, or its QID where it has
+    none, each page number, printed page number and image region, and each
+    excerpt as its text and language); and ``located``, whether it holds a
+    source-part locator."""
+
+    artifact: str
+    label: str
+    place: dict[str, list] = field(default_factory=lambda: defaultdict(list))
+    located: bool = False
+
+
+def read_source_blocks(encoded: str) -> list[SourceBlock]:
+    """The source cells of SOURCE_CELL, "|"-separated as GROUP_CONCAT gives
+    them, as one SourceBlock for each reference node they name, with every
+    locator value its cells give it."""
+    blocks: dict[str, SourceBlock] = {}
+    for each in encoded.split("|"):
+        if not each:
+            continue
+        (
+            reference,
+            source,
+            name,
+            whole,
+            whole_name,
+            page_number,
+            printed,
+            region,
+            excerpt,
+            language,
+            located,
+        ) = (urllib.parse.unquote(part) for part in each.split(" "))
+        block = blocks.get(reference)
+        if block is None:
+            block = blocks[reference] = SourceBlock(
+                artifact=whole or source, label=whole_name if whole else name
+            )
+            if whole:
+                block.place["fragmentLabel"].append(name or source)
+        for key, text in (
+            ("page", page_number),
+            ("printedPage", printed),
+            ("region", region),
+            ("excerpt", (excerpt, language) if excerpt else ""),
+        ):
+            if text and text not in block.place[key]:
+                block.place[key].append(text)
+        block.located = block.located or located == "1"
+    return list(blocks.values())
+
+
+@dataclass(frozen=True)
+class RunItem:
+    """What a run item records of its process, as RUN_ITEMS_QUERY reads
+    its statements: its QID; every run-level process kind, unratified mark
+    and scratch run it states; and each of its stages as (stage, process
+    kind, model identifier, start), each "" where the stage states none.
+    Nothing is read from its label or description."""
+
+    qid: str
+    kinds: frozenset[str] = frozenset()
+    unratified: frozenset[str] = frozenset()
+    scratch_runs: tuple[str, ...] = ()
+    stages: tuple[tuple[str, str, str, str], ...] = ()
+
+
+def read_run_items(rows: Iterable[dict]) -> dict[str, RunItem]:
+    """RUN_ITEMS_QUERY's rows as what each run item records, by its QID:
+    each value a row gives of its run-level statements, and each distinct
+    stage, however many rows give it."""
+    found: dict[str, dict[str, set]] = {}
+    for row in rows:
+        item = found.setdefault(
+            qid_of(row, "process"),
+            {
+                key: set()
+                for key in ("kinds", "unratified", "scratch", "stages")
+            },
+        )
+        for name, key in (
+            ("processKind", "kinds"),
+            ("unratified", "unratified"),
+            ("scratchRun", "scratch"),
+        ):
+            if cell(row, name):
+                item[key].add(cell(row, name))
+        if cell(row, "stage"):
+            item["stages"].add(
+                tuple(
+                    cell(row, name)
+                    for name in (
+                        "stage",
+                        "stageKind",
+                        "stageModel",
+                        "stageStarted",
+                    )
+                )
+            )
+    return {
+        qid: RunItem(
+            qid=qid,
+            kinds=frozenset(item["kinds"]),
+            unratified=frozenset(item["unratified"]),
+            scratch_runs=tuple(sorted(item["scratch"])),
+            stages=tuple(sorted(item["stages"])),
+        )
+        for qid, item in found.items()
+    }
+
+
+# the run-level process kind of the item a reviewed claim application
+# creates and cites as its statements' run
+REVIEWED_APPLICATION = "reviewed-claim-application"
+APPROVED = "approved in review, written by a reviewed claim application"
+# the stage kinds that use no model
+MODEL_FREE = frozenset({"deterministic", "manual"})
+# what a value reads whose statement cites no run item and is no identity
+# link, and what one says that has no `stated in` block
+CURATOR = "curator"
+NO_SOURCE = "cites no source"
+# how a person page marks a value by its statement's rank, by the rank's
+# local name; a normal rank has no mark
+RANKS = {
+    "PreferredRank": "preferred rank",
+    "DeprecatedRank": "deprecated rank",
+}
+
+
+def review_html(item: RunItem) -> str:
+    """What a run item's own statements say of review, by the first rule
+    that applies: a scratch mark names its scratch run as unratified
+    machine output; an unratified mark of "true" says it is unreviewed
+    machine output; a reviewed claim application's process kind says it
+    was approved in review, without saying how the review store recorded
+    the approval; otherwise its unratified mark in UNRATIFIED's words, a
+    record that states none as one that does not say."""
+    if item.scratch_runs:
+        noun = "runs" if len(item.scratch_runs) > 1 else "run"
+        return f"machine-extracted, unratified scratch {noun} " + ", ".join(
+            f"<code>{esc(run)}</code>" for run in item.scratch_runs
+        )
+    if "true" in item.unratified:
+        return esc(UNRATIFIED["true"])
+    if REVIEWED_APPLICATION in item.kinds:
+        return esc(APPROVED)
+    return "; ".join(
+        esc(UNRATIFIED.get(mark, f"its record's unratified mark: {mark}"))
+        for mark in sorted(item.unratified or {"unknown"})
+    )
+
+
+def stages_html(item: RunItem) -> list[str]:
+    """What a run item's stages record, as parts of its description: each
+    distinct model identifier; where every stage is deterministic or
+    manual, which, and otherwise "no model recorded" where no stage
+    records a model; and each distinct day a stage started, the date part
+    (its first ten characters) of the stage's start, named with the stage,
+    or "no start recorded" where none records a start. A day is a stage's,
+    never the run's or an approval's."""
+    parts = []
+    models = sorted({model for _, _, model, _ in item.stages if model})
+    if models:
+        noun = "models" if len(models) > 1 else "model"
+        parts.append(
+            f"{noun} " + ", ".join(f"<code>{esc(m)}</code>" for m in models)
+        )
+    kinds = {kind for _, kind, _, _ in item.stages}
+    if item.stages and kinds <= MODEL_FREE:
+        parts.append("every stage " + " or ".join(sorted(kinds)))
+    elif not models:
+        parts.append("no model recorded")
+    started = sorted(
+        {(start[:10], stage) for stage, _, _, start in item.stages if start},
+        key=lambda pair: (pair[0], natural_order(pair[1])),
+    )
+    parts.append(
+        ", ".join(f"{esc(stage)} started {esc(day)}" for day, stage in started)
+        or "no start recorded"
+    )
+    return parts
+
+
 class SiteBuilder:
     def __init__(
         self, config: Config, out_dir: Path, run=None, vocabulary=None
@@ -1221,6 +1554,9 @@ class SiteBuilder:
         # the artifacts that have a page of their own, and their labels
         self.artifact_qids: set[str] = set()
         self.artifact_labels: dict[str, str] = {}
+        # what each run item a value's process blocks cite records of its
+        # process, by its QID (query_run_items)
+        self.run_items: dict[str, RunItem] = {}
         # what the shared "died by" derivation reads from the graph, and
         # the bounds it gives (ADR-0040 §2.4)
         self._deaths = died_by.Inputs()
@@ -1432,6 +1768,16 @@ class SiteBuilder:
         rows = self.run(self._instance_query(SCRATCH_RUNS_QUERY))
         return sorted({cell(row, "run") for row in rows} - {""})
 
+    def query_run_items(self) -> dict[str, RunItem]:
+        """What each run item that a statement's `inferred from
+        extraction run` block cites records of its process
+        (RUN_ITEMS_QUERY, ``read_run_items``), by its QID; none where the
+        instance's vocabulary lacks a property the query reads
+        (RUN_ITEM_PROPERTIES)."""
+        if not self.properties.keys() >= RUN_ITEM_PROPERTIES:
+            return {}
+        return read_run_items(self.run(self._instance_query(RUN_ITEMS_QUERY)))
+
     def newest_revision(self) -> int:
         """The newest revision of an entity the query service holds, by
         its `schema:version` (NEWEST_REVISION_QUERY); 0 for none."""
@@ -1562,6 +1908,7 @@ class SiteBuilder:
         self._write("style.css", CSS)
         people = self.run(self._instance_query(PEOPLE_QUERY))
         statements = self.run(self._instance_query(STATEMENTS_QUERY))
+        self.run_items = self.query_run_items()
         timeline = self.run(self._library_query("person-timeline"))
         identity = identity_origins(
             self.run(self._library_query("identity-provenance"))
@@ -1688,13 +2035,6 @@ class SiteBuilder:
             ),
             "scratch_runs": self.scratch_runs,
         }
-
-    def source_links(self, encoded: str, root: str = "../") -> str:
-        """'Q23~label|Q29~label' -> artifact-page links."""
-        pairs = (
-            pair.partition("~")[::2] for pair in encoded.split("|") if pair
-        )
-        return self.artifact_links(pairs, root)
 
     def artifact_links(
         self, sources: Iterable[tuple[str, str]], root: str = "../"
@@ -2162,7 +2502,7 @@ class SiteBuilder:
         self, sources: Iterable[tuple[str, str]], root: str = "../"
     ) -> str:
         """An undated death, "died (date not stated)", with the links to
-        its sources as ``render_value`` gives a statement's."""
+        its sources (``artifact_links``)."""
         links = self.artifact_links(sources, root)
         return esc(UNDATED_DEATH) + (
             f'<span class="source">{links}</span>' if links else ""
@@ -2438,8 +2778,9 @@ class SiteBuilder:
         origins: list[IdentityOrigin] | None = None,
     ) -> str:
         """A person's page: every statement about them, each value with
-        its sources, under its property, a date of death of unknown value
-        as "died (date not stated)"; under the date of death too, each
+        its provenance (``render_value``), under its property, in the
+        order the statements query gives them, a date of death of unknown
+        value as "died (date not stated)"; under the date of death too, each
         "died by" date the shared derivation gives (``derived_html``) and
         each death event a curator makes of theirs that states no date
         (``undated``, its sources as ``undated_deaths`` gives them); then
@@ -2510,6 +2851,19 @@ class SiteBuilder:
         return UNSTATED_VALUE
 
     def render_value(self, row: dict) -> str:
+        """A statement of STATEMENTS_QUERY's as a person page shows it:
+        its value; beside it its rank, where that is preferred or
+        deprecated (RANKS), which moves and hides nothing; its qualifiers;
+        then each `stated in` block of the statement (``block_html``),
+        and apart from them each run item its `inferred from extraction
+        run` blocks cite, once each (``process_html``), so no source is
+        paired with a run. A statement that cites no run item reads
+        CURATOR, whatever its rank, unless one of its blocks is an
+        identity origin: one with such a block and no run item is an
+        identity link, whose origin the page's identity section lists. A
+        statement with no `stated in` block that cites a run item or reads
+        CURATOR says NO_SOURCE beside them. A block that is neither a
+        source nor a run's is listed as neither."""
         value = row.get("value", {})
         raw = value.get("value", "")
         if unknown_value(row):
@@ -2523,16 +2877,69 @@ class SiteBuilder:
             rendered = esc(format_time(raw, cell(row, "precision"), where))
         else:
             rendered = esc(cell(row, "valueLabel") or raw)
+        rank = RANKS.get(cell(row, "rank").rsplit("#", 1)[-1])
+        if rank:
+            rendered += f' <span class="rank">{esc(rank)}</span>'
         rendered += qualifier_span(
             self.qualifier_text(
                 cell(row, "qualifierCells"),
                 f"{qid_of(row, 'person')} statement {qid_of(row, 'st')}",
             )
         )
-        sources = self.source_links(cell(row, "sources"))
-        if sources:
-            rendered += f'<span class="source">{sources}</span>'
+        blocks = read_source_blocks(cell(row, "sourceCells"))
+        rendered += "".join(
+            sorted(
+                (self.block_html(block) for block in blocks),
+                key=lambda shown: (natural_order(visible(shown)), shown),
+            )
+        )
+        runs = sorted(
+            {qid for qid in cell(row, "runItems").split("|") if qid},
+            key=natural_order,
+        )
+        rendered += "".join(
+            self.process_html(self.run_items.get(qid) or RunItem(qid))
+            for qid in runs
+        )
+        curator = not runs and cell(row, "identityLinked") != "true"
+        if curator:
+            rendered += f'<span class="process">{esc(CURATOR)}</span>'
+        if not blocks and (runs or curator):
+            rendered += f'<span class="process">{esc(NO_SOURCE)}</span>'
         return rendered
+
+    def block_html(self, block: SourceBlock, root: str = "../") -> str:
+        """One `stated in` block of a value on a person page: its
+        artifact, linked to the artifact's page where the site builds one
+        (a page fragment's whole, under which ``place_html`` names the
+        fragment), and where in it the block cites it, as the artifact's
+        page shows the block, except ARTIFACT_PART for a block whose only
+        locator is a source-part locator, which is not shown and which the
+        artifact's page reads as WHOLE_ARTIFACT."""
+        named = esc(block.label or block.artifact)
+        if block.artifact in self.artifact_qids:
+            named = (
+                f'<a href="{root}artifacts/{esc(block.artifact)}.html">'
+                f"{named}</a>"
+            )
+        place = self.place_html(block.place)
+        if place == WHOLE_ARTIFACT and block.located:
+            place = ARTIFACT_PART
+        return f'<span class="source">{named}, {place}</span>'
+
+    def process_html(self, item: RunItem) -> str:
+        """One run item a value's process blocks cite: its QID, linked to
+        its item in the wiki, what its own statements say of review
+        (``review_html``), and what its stages record (``stages_html``)."""
+        link = (
+            f'<a href="{esc(self.config.wikibase_url)}/wiki/Item:'
+            f'{esc(item.qid)}">{esc(item.qid)}</a>'
+        )
+        return (
+            f'<span class="process">process {link}: '
+            + "; ".join([review_html(item), *stages_html(item)])
+            + "</span>"
+        )
 
     def asserted_statements(
         self, assertions: list[dict]
@@ -2605,7 +3012,7 @@ class SiteBuilder:
         )
         if place and quoted:
             return f"{place}: {quoted}"
-        return place or quoted or "the artifact as a whole"
+        return place or quoted or WHOLE_ARTIFACT
 
     def artifact_page(
         self,

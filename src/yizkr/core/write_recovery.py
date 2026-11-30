@@ -1171,11 +1171,11 @@ class CreationRegistry:
     def record_application_receipt(self, receipt):
         """Publish exact support observed through an authoritative reread."""
         from yizkr.core.claim_applications import SupportReceipt
-        from yizkr.core.identity_assignments import record_digest
-        from yizkr.pipeline.assigned_support import (
+        from yizkr.core.exact_support import (
             SupportPayload,
             inspect_support,
         )
+        from yizkr.core.identity_assignments import record_digest
 
         receipt = SupportReceipt.model_validate(
             receipt.model_dump(mode="json")

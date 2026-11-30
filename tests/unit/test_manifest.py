@@ -149,8 +149,9 @@ class TestRealManifest:
         assert manifest.properties["religion"].datatype == "monolingualtext"
 
     def test_entity_kinds_are_declared_here(self, manifest):
-        """The kinds the extractor may type an entity as (ADR-0007) are
-        the manifest's own flag, not a list restated in the prompt."""
+        """The entity kinds (ADR-0007), `birth` and `death` among them, are
+        the items the manifest itself marks `entity_kind`, not a list
+        restated in a prompt."""
         kinds = {k for k, spec in manifest.items.items() if spec.entity_kind}
         assert kinds == {
             "human",

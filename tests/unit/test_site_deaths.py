@@ -15,6 +15,7 @@ import re
 import pytest
 import yaml
 
+from tests.unit.site_cells import source_cell
 from tests.unit.test_staticsite import (
     ARTIFACTS,
     RESPONSES,
@@ -76,7 +77,7 @@ STATEMENTS = [
         "st": uri("s1"),
         "value": time_literal("+1909-03-16T00:00:00Z"),
         "precision": literal("11"),
-        "sources": literal("Q23~burial register"),
+        "sourceCells": literal(source_cell("r1", "Q23", "burial register")),
         "qualifierCells": literal(""),
     },
     {
@@ -85,7 +86,7 @@ STATEMENTS = [
         "propLabel": literal("date of death"),
         "st": uri("s2"),
         "value": GENID,
-        "sources": literal("Q23~burial register"),
+        "sourceCells": literal(source_cell("r1", "Q23", "burial register")),
         "qualifierCells": literal(""),
     },
 ]
@@ -162,7 +163,7 @@ def responses(died_by=DIED_BY, unions=UNIONS, statements=STATEMENTS) -> dict:
         "?endStatement": unions,
         **RESPONSES,
         "GROUP_CONCAT(DISTINCT ?alias": PEOPLE,
-        "GROUP_CONCAT(DISTINCT ?sourceLabel": statements,
+        "GROUP_CONCAT(DISTINCT ?sourceCell": statements,
         "?kind wdt:": ARTIFACTS,
     }
 
@@ -180,7 +181,8 @@ class TestThePersonPage:
         assert (
             "<dt>date of death</dt><dd>died (date not stated)"
             '<span class="source"><a href="../artifacts/Q23.html">'
-            "burial register</a></span></dd>" in text
+            "burial register</a>, the artifact as a whole</span>"
+            '<span class="process">curator</span></dd>' in text
         )
         # never its blank node
         assert "genid" not in text and "0f3c" not in text
@@ -671,7 +673,9 @@ class TestAParentsKind:
             "st": uri("s9"),
             "value": uri("Q7"),
             "valueLabel": literal("Eugen Löbig"),
-            "sources": literal("Q23~burial register"),
+            "sourceCells": literal(
+                source_cell("r1", "Q23", "burial register")
+            ),
             "qualifierCells": literal(
                 qualifier_cells(
                     ("parentage", kind, ""),

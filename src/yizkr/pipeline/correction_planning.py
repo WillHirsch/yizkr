@@ -19,6 +19,16 @@ from yizkr.core.claim_applications import (
     SupportIntent,
     SupportReceipt,
 )
+from yizkr.core.exact_support import (
+    SupportPayload,
+    SupportRefused,
+    SupportState,
+    checked_payload,
+    inspect_item,
+    reference_json,
+    reference_key,
+    same_statement,
+)
 from yizkr.core.identity_assignments import (
     AssignmentRefused,
     AssignmentRevision,
@@ -32,16 +42,6 @@ from yizkr.core.write_recovery import (
     CreationRefused,
     CreationRegistry,
     Generation,
-)
-from yizkr.pipeline.assigned_support import (
-    SupportPayload,
-    SupportRefused,
-    SupportState,
-    _inspect,
-    _payload,
-    _reference_json,
-    _reference_key,
-    same_statement,
 )
 from yizkr.pipeline.assignment_aliases import (
     AliasIntent,
@@ -292,14 +292,14 @@ def _receipt_matches(receipt, observed):
     ):
         if (previous is None) != (current is None) or (
             previous is not None
-            and _reference_key(previous) != _reference_key(current)
+            and reference_key(previous) != reference_key(current)
         ):
             return False
     current_process = {
-        r["hash"]: _reference_key(r) for r in observed.observed_process
+        r["hash"]: reference_key(r) for r in observed.observed_process
     }
     return all(
-        current_process.get(r["hash"]) == _reference_key(r)
+        current_process.get(r["hash"]) == reference_key(r)
         for r in receipt.observed_process
     )
 
@@ -530,11 +530,11 @@ def plan_correction(
                             *context,
                         )
                     if intent is not None:
-                        payload = _payload(
+                        payload = checked_payload(
                             registry.client,
                             SupportPayload.model_validate(intent.support),
                         )
-                        observed, statement = _inspect(
+                        observed, statement = inspect_item(
                             item(payload.qid), payload
                         )
                         if receipt is not None and not _receipt_matches(
@@ -620,7 +620,7 @@ def plan_correction(
                     )
             references = tuple(
                 sorted(
-                    (_reference_json(r) for r in statement.references),
+                    (reference_json(r) for r in statement.references),
                     key=lambda r: r["hash"],
                 )
             )
