@@ -25,9 +25,9 @@ carry coordinates. A death event a curator makes that states no date
 shows as "died (date not stated)" with its sources on its principal's
 page and timeline (ADR-0040 Q5). One that states a date shows so too
 when its type or its principal's statements cite a source that none of
-its date statements is stated in: with each such source, under the date
-of death on the page and beside the event's first dated row on the
-timeline, so that each source shows what it says.
+its date statements at any rank but deprecated is stated in: with each
+such source, under the date of death on the page and beside the event's
+first dated row on the timeline, so that each source shows what it says.
 
 A person page shows, beside each of the person's own values, its rank
 where that is preferred or deprecated, and lists each `stated in` block
