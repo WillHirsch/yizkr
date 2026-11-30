@@ -245,19 +245,19 @@ def test_unrelated_proposals_change_neither_the_review_nor_its_reads(
             assert prepared() == (before, reads)
 
 
-def test_a_retained_negative_is_prepared_when_a_request_omits_it(tmp_path):
-    def different(review):
-        keys = tuple(
-            MentionKey(
-                artifact_sha1=review.sources[0].artifact_sha1, local_id=key
-            )
-            for key in ("leopold", "klara")
-        )
-        return replace(
-            review,
-            proposals=(ReviewProposal(operation="different", mentions=keys),),
-        )
+def different(review):
+    """`review` proposing only that its two people are different."""
+    keys = tuple(
+        MentionKey(artifact_sha1=review.sources[0].artifact_sha1, local_id=key)
+        for key in ("leopold", "klara")
+    )
+    return replace(
+        review,
+        proposals=(ReviewProposal(operation="different", mentions=keys),),
+    )
 
+
+def test_a_retained_negative_is_prepared_when_a_request_omits_it(tmp_path):
     original = request()
     with ReviewStore(tmp_path / "reviews.sqlite") as store:
         first = prepare_review(store, different(original))
@@ -271,3 +271,50 @@ def test_a_retained_negative_is_prepared_when_a_request_omits_it(tmp_path):
         assert [app.status for app in omitted.projection.applications] == [
             "applied"
         ]
+
+
+def test_an_omitted_negative_with_changed_material_is_reproposed(tmp_path):
+    original = request()
+    source = original.sources[0]
+    with ReviewStore(tmp_path / "reviews.sqlite") as store:
+        first = prepare_review(store, different(original))
+        approve_sheet(store, first)
+        (negative,) = first.proposals
+        leopold = first.mentions[source.artifact_sha1, "leopold"]
+        corrected = source.reading.model_copy(
+            update={"text": "Leopold Löbig, son of Felix Löbig.\nKlara Löbig."}
+        )
+        changed = replace(
+            original,
+            sources=(
+                ReviewSource(source.artifact_sha1, source.batch, corrected),
+            ),
+            proposals=(),
+            remaps=(
+                ReviewedRemap(
+                    mention=MentionKey(
+                        artifact_sha1=source.artifact_sha1, local_id="leopold"
+                    ),
+                    prior_id=leopold.id,
+                    prior_revision=leopold.revision,
+                    actor="curator",
+                    reason="Corrected the same located occurrence",
+                    time="2026-01-02T12:00:00Z",
+                ),
+            ),
+        )
+        omitted = prepare_review(store, changed)
+        (current,) = omitted.proposals
+        assert (current.id, current.mentions, current.revision) == (
+            negative.id,
+            negative.mentions,
+            negative.revision + 1,
+        )
+        assert [
+            (app.proposal_revision, app.status)
+            for app in omitted.projection.applications
+        ] == [(current.revision, "needs_review")]
+        approve_sheet(store, omitted)
+        again = prepare_review(store, replace(changed, remaps=()))
+        assert again.proposals == (current,)
+        assert again.projection.different == (negative.mentions,)
