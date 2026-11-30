@@ -6,11 +6,38 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.fixtures.assignment_cohort import (
+    BATCHED,
+    Mention,
+    Scale,
+    generate,
+    measure,
+    register,
+    saved_products,
+    source_workflow,
+)
+from tests.fixtures.fake_wikibase import (
+    ApiError,
+    FakeWikibase,
+    config,
+    serving,
+)
+from tests.fixtures.semantic_acceptance import review_source, ursula_source
 from tests.unit.test_cohort_matching import assignment_request, source
 from tests.unit.test_graph_projection import _person
 from tests.unit.test_graph_projection import graph as graph
 from tests.unit.test_reconcile import fictional_births
-from yizkr.core.write_recovery import CreationRegistry, write_existing
+from yizkr.core.cancellation import (
+    Cancellation,
+    RunCancelled,
+    cancellation_scope,
+)
+from yizkr.core.wiki import WikiClient
+from yizkr.core.write_recovery import (
+    AmbiguousCreation,
+    CreationRegistry,
+    write_existing,
+)
 from yizkr.pipeline import cohort_additions as additions
 from yizkr.pipeline import cohort_context, cohort_provenance, reconcile
 from yizkr.pipeline.assignment_stages import accept_reviewed_assignments
@@ -21,6 +48,7 @@ from yizkr.pipeline.clustering import (
     Manifest,
     cluster_corpus,
 )
+from yizkr.pipeline.graph_projection import GraphProjectionRefused
 from yizkr.pipeline.identity_review import ReviewRefused, ReviewStore
 from yizkr.pipeline.review_stages import (
     MentionKey,
@@ -305,18 +333,500 @@ def test_uncovered_kindless_item_refuses_even_fresh_creation_approval(
         assert registry.reviewed_creation_authorizations() == ()
 
 
-def test_multiple_creations_require_separate_current_candidate_checks(
-    graph, tmp_path
+def creations(*sources):
+    """A new_entity choice for the one mention of each source."""
+    return ReviewRequest(
+        sources=sources,
+        proposals=tuple(
+            ReviewProposal(
+                operation="new_entity",
+                mentions=(
+                    MentionKey(
+                        artifact_sha1=s.artifact_sha1,
+                        local_id=s.batch.entities[0].id,
+                    ),
+                ),
+            )
+            for s in sources
+        ),
+    )
+
+
+def listed(review):
+    """Each choice's sibling creations, by its mention: the sibling list of
+    its cohort evidence, or None where the evidence holds none."""
+    return {
+        proposal.mentions[0]: proposal.basis["evidence"][
+            "cohort_candidates"
+        ].get(additions.SIBLINGS)
+        for proposal in review.proposals
+    }
+
+
+def statuses(review):
+    proposals = {p.id: p.mentions[0] for p in review.proposals}
+    return {
+        proposals[app.proposal_id]: app.status
+        for app in review.projection.applications
+    }
+
+
+class StoppingWikibase(FakeWikibase):
+    """An in-memory Wikibase that interrupts an operation once it has
+    created `after` more items: it then cancels `stop`, so the writer stops
+    at its next cancellation check, once the item is made and before the
+    registry's receipt of it. With `refuse`, that item's creation is
+    refused unmade instead, with an error reply, so the writer cannot tell
+    whether it was made."""
+
+    def __init__(self):
+        super().__init__()
+        self.stop = Cancellation()
+        self.after = None
+        self.refuse = False
+
+    def _edit_entity(self, params):
+        if params.get("new") != "item" or self.after is None:
+            return super()._edit_entity(params)
+        self.after -= 1
+        if self.after:
+            return super()._edit_entity(params)
+        self.after = None
+        if self.refuse:
+            raise ApiError("fictional-unavailable", "fictional lost creation")
+        answer = super()._edit_entity(params)
+        self.stop.cancel("fictional interruption after an item creation")
+        return answer
+
+
+@pytest.fixture
+def stack():
+    """A bootstrapped in-memory Wikibase with its deployment generation and
+    a current query index, served to a client of it."""
+    wiki = StoppingWikibase()
+    with serving(wiki):
+        wiki.bootstrap()
+        client = WikiClient(config())
+        CreationRegistry(client).ensure_generation()
+        wiki.query_service.synchronize()
+        yield wiki, client
+
+
+def test_creations_proposed_together_are_reviewed_with_each_other(
+    stack, tmp_path
 ):
-    _, registry, _, _, _ = graph
+    """The two Ursula Löbigs, proposed as new entities together, each show
+    the other; a third creation, Gustav's, shows neither. A change in one
+    Ursula sends back to review her choice and her namesake's, not
+    Gustav's."""
+    _, client = stack
+    registry = CreationRegistry(client)
+    daughter = ursula_source("family-tree-1984")
+    widow = ursula_source("directory-1912")
+    gustav = review_source("birth-extract-1938")
     with ReviewStore(tmp_path / "review.sqlite") as store:
-        request = new_request(source(), source("naturalisation-1952"))
-        approve(
-            store, additions.prepare_cohort_additions(store, request, registry)
+        prepared = additions.prepare_cohort_additions(
+            store, creations(daughter, widow, gustav), registry
         )
-        current = additions.prepare_cohort_additions(store, request, registry)
-        with pytest.raises(ReviewRefused, match="at most one"):
-            additions._approved_scope(current, None)
+        ids = {
+            name: prepared.review.mentions[
+                s.artifact_sha1, s.batch.entities[0].id
+            ].id
+            for name, s in (
+                ("daughter", daughter),
+                ("widow", widow),
+                ("gustav", gustav),
+            )
+        }
+        assert listed(prepared.review) == {
+            ids["daughter"]: [
+                {
+                    "mention": ids["widow"],
+                    "label": "Ursula Löbig",
+                    "aliases": ["Löbig, Ursula"],
+                    "kind": "human",
+                }
+            ],
+            ids["widow"]: [
+                {
+                    "mention": ids["daughter"],
+                    "label": "Ursula Löbig",
+                    "aliases": ["Ursula"],
+                    "kind": "human",
+                }
+            ],
+            ids["gustav"]: None,
+        }
+        approve(store, prepared)
+        again = additions.prepare_cohort_additions(
+            store, creations(daughter, widow, gustav), registry
+        )
+        assert again.review.proposals == prepared.review.proposals
+        assert set(statuses(again.review).values()) == {"applied"}
+
+        changed = ursula_source("family-tree-1984")
+        changed.batch.entities[0].aliases.append("Ursula Löbig")
+        current = additions.prepare_cohort_additions(
+            store, creations(changed, widow, gustav), registry
+        )
+        assert listed(current.review)[ids["widow"]][0]["aliases"] == [
+            "Ursula",
+            "Ursula Löbig",
+        ]
+        assert statuses(current.review) == {
+            ids["daughter"]: "needs_review",
+            ids["widow"]: "needs_review",
+            ids["gustav"]: "applied",
+        }
+
+
+def registered(cohort, directory, client, store):
+    """Each register of the cohort with its workflow, its saved views made
+    and its source registered."""
+    exclusions = directory / "never-ingest.txt"
+    exclusions.write_text("# Explicitly empty for repository fiction.\n")
+    found = []
+    for entry in saved_products(cohort, directory / "products"):
+        workflow = source_workflow(
+            entry,
+            client=client,
+            store=store,
+            workspace=directory / "workspace",
+            exclusions=exclusions,
+        )
+        register(workflow, entry.source)
+        found.append((entry, workflow))
+    return found
+
+
+def homonyms():
+    """One register of three new people, the third of the first one's name
+    and born a year after: two homonyms on lines of their own."""
+    cohort = generate(Scale(sources=1, mentions=2, shared=0, claims=0))
+    (sheet,) = cohort.sources
+    first = sheet.mentions[0].person
+    twin = replace(first, key=f"{first.key}-homonym", born=first.born + 1)
+    mentions = (*sheet.mentions, Mention("p3", twin, 4, shared=False))
+    return replace(
+        cohort,
+        people=(*cohort.people, twin),
+        sources=(replace(sheet, mentions=mentions),),
+    )
+
+
+def new_entities(entry, targets=None):
+    """A choice for each mention of the register: assign to the person's
+    entity in `targets`, or new_entity for a person it lacks."""
+    targets = targets or {}
+    return tuple(
+        ReviewProposal(
+            operation="assign"
+            if mention.person.key in targets
+            else ("new_entity"),
+            mentions=(
+                MentionKey(
+                    artifact_sha1=entry.sha1, local_id=mention.local_id
+                ),
+            ),
+            target=targets.get(mention.person.key),
+        )
+        for mention in entry.source.mentions
+    )
+
+
+def decide_open(store, review):
+    """Approve every proposal that needs review."""
+    open_ = {
+        app.proposal_id
+        for app in review.projection.applications
+        if app.status == "needs_review"
+    }
+    for proposal in review.proposals:
+        if proposal.id not in open_:
+            continue
+        previous = store.get_decision(proposal.id)
+        store.decide(
+            proposal.id,
+            proposal.revision,
+            expected_digest=proposal.digest,
+            outcome="approve",
+            actor="fictional curator",
+            time="2026-01-01T12:00:00Z",
+            expected_decision_revision=previous.revision if previous else None,
+        )
+
+
+def mention_ids(prepared, entry):
+    return {
+        mention.local_id: prepared.review.mentions[
+            entry.sha1, mention.local_id
+        ].id
+        for mention in entry.source.mentions
+    }
+
+
+def shown(decision):
+    """The sibling creations a decision's reviewed basis shows."""
+    return {
+        sibling["mention"]
+        for sibling in decision.proposal.basis["evidence"][
+            "cohort_candidates"
+        ].get(additions.SIBLINGS, ())
+    }
+
+
+@pytest.mark.parametrize("interrupted", [1, 2, 3])
+def test_one_operation_makes_every_creation_and_resumes_after_any_of_them(
+    stack, tmp_path, interrupted
+):
+    """A register's three creations, two of them homonyms that each show
+    the other, are made by one protected operation without waiting for the
+    query service. An operation stopped after its `interrupted`th item is
+    written resumes through that creation's intent: no basis changes while
+    a sibling is authorized or made, no creation is made twice, and a
+    repeat changes nothing."""
+    wiki, client = stack
+    cohort = homonyms()
+    names = ("p1", "p2", "p3")
+    with ReviewStore(tmp_path / "review.sqlite") as store:
+        ((entry, workflow),) = registered(cohort, tmp_path, client, store)
+        wiki.query_service.synchronize()
+        prepared = workflow.prepare_identities(new_entities(entry))
+        ids = mention_ids(prepared, entry)
+        assert {
+            mention: [s["mention"] for s in siblings or ()]
+            for mention, siblings in listed(prepared.review).items()
+        } == {ids["p1"]: [ids["p3"]], ids["p2"]: [], ids["p3"]: [ids["p1"]]}
+        decide_open(store, prepared.review)
+        before = set(wiki.entities)
+        epoch = wiki.guard["epoch"]
+
+        wiki.after = interrupted
+        with cancellation_scope(wiki.stop), pytest.raises(RunCancelled):
+            workflow.apply_identities(names)
+        made = sorted(set(wiki.entities) - before, key=lambda q: int(q[1:]))
+        assert len(made) == interrupted
+        registry = CreationRegistry(client)
+        assert not registry.assignment_snapshot().assignments
+        assert len(registry.reviewed_creation_authorizations()) == interrupted
+
+        wiki.query_service.synchronize()
+        again = workflow.prepare_identities()
+        assert set(statuses(again.review).values()) == {"applied"}
+        applied = workflow.apply_identities(names)
+        assert wiki.guard["epoch"] == epoch + 2
+        assert applied.deferred == ()
+        assignments = applied.acceptance.snapshot.assignments
+        assert set(assignments) == set(ids.values())
+        entities = {
+            name: registry.binding(assignments[ids[name]].entity_id).binding
+            for name in names
+        }
+        assert len({binding.qid for binding in entities.values()}) == 3
+        # the items the interrupted operation made are the entities of its
+        # first creations, in the order of their mentions' local IDs
+        assert [entities[name].qid for name in names[:interrupted]] == made
+        authorizations = {
+            a.mention.id: a
+            for a in registry.reviewed_creation_authorizations()
+        }
+        # Each creation was authorized by a decision that showed every
+        # other creation of the operation its mention blocks against.
+        assert {
+            name: shown(authorizations[ids[name]].decision) for name in names
+        } == {"p1": {ids["p3"]}, "p2": set(), "p3": {ids["p1"]}}
+
+        wiki.query_service.synchronize()
+        revisions = len(wiki.revisions)
+        assert workflow.apply_identities(names).acceptance.snapshot == (
+            applied.acceptance.snapshot
+        )
+        assert len(wiki.revisions) == revisions
+
+
+def test_an_operation_needs_a_current_query_index_only_at_its_start(
+    stack, tmp_path
+):
+    """Two registers: the first's creations leave the query index behind,
+    which refuses the next operation until it catches up; the second
+    register's assignment and creations are then made by one operation."""
+    wiki, client = stack
+    cohort = generate(Scale(sources=2, mentions=3, shared=1 / 3, claims=0))
+    with ReviewStore(tmp_path / "review.sqlite") as store:
+        (first, one), (second, two) = registered(
+            cohort, tmp_path, client, store
+        )
+        wiki.query_service.synchronize()
+        prepared = one.prepare_identities(new_entities(first))
+        decide_open(store, prepared.review)
+        local = tuple(m.local_id for m in first.source.mentions)
+        made = one.apply_identities(local)
+        targets = {
+            binding.entity_id: binding
+            for binding in made.request.current_targets
+        }
+        ids = mention_ids(prepared, first)
+        entities = {
+            mention.person.key: targets[
+                made.acceptance.snapshot.assignments[
+                    ids[mention.local_id]
+                ].entity_id
+            ]
+            for mention in first.source.mentions
+        }
+        with pytest.raises(GraphProjectionRefused):
+            two.prepare_identities(new_entities(second, entities))
+        wiki.query_service.synchronize()
+        prepared = two.prepare_identities(new_entities(second, entities))
+        decide_open(store, prepared.review)
+        (shared,) = (m for m in second.source.mentions if m.shared)
+        local = tuple(m.local_id for m in second.source.mentions)
+        epoch = wiki.guard["epoch"]
+        before = set(wiki.entities)
+        applied = two.apply_identities(local)
+        assert wiki.guard["epoch"] == epoch + 1
+        ids = mention_ids(prepared, second)
+        assignments = applied.acceptance.snapshot.assignments
+        assert assignments[ids[shared.local_id]].entity_id == (
+            entities[shared.person.key].entity_id
+        )
+        created = {
+            assignments[ids[m.local_id]].entity_id
+            for m in second.source.mentions
+            if not m.shared
+        }
+        assert len(created) == 2
+        assert created.isdisjoint(b.entity_id for b in entities.values())
+        # two entities and an identity record for each of the three mentions
+        assert len(set(wiki.entities) - before) == 5
+
+
+def test_an_ambiguous_creation_stops_the_operation_and_is_never_resent(
+    stack, tmp_path
+):
+    wiki, client = stack
+    cohort = generate(Scale(sources=1, mentions=3, shared=0, claims=0))
+    with ReviewStore(tmp_path / "review.sqlite") as store:
+        ((entry, workflow),) = registered(cohort, tmp_path, client, store)
+        wiki.query_service.synchronize()
+        prepared = workflow.prepare_identities(new_entities(entry))
+        ids = mention_ids(prepared, entry)
+        decide_open(store, prepared.review)
+        before = set(wiki.entities)
+        wiki.after, wiki.refuse = 2, True
+        names = ("p1", "p2", "p3")
+        with pytest.raises(AmbiguousCreation):
+            workflow.apply_identities(names)
+        registry = CreationRegistry(client)
+        authorized = {
+            a.mention.id for a in registry.reviewed_creation_authorizations()
+        }
+        assert authorized == {ids["p1"], ids["p2"]}
+        assert len(set(wiki.entities) - before) == 1
+        wiki.query_service.synchronize()
+        sent = wiki.log.totals()[0]["item-create"]
+        with pytest.raises(AmbiguousCreation):
+            workflow.apply_identities(names)
+        assert wiki.log.totals()[0]["item-create"] == sent
+        assert {
+            a.mention.id for a in registry.reviewed_creation_authorizations()
+        } == authorized
+        assert not registry.assignment_snapshot().assignments
+
+
+def test_a_sibling_changed_between_attempts_defers_the_creation_it_blocks(
+    stack, tmp_path
+):
+    """The first of two creations is made and the operation stopped; a
+    curator then gives that item the second person's name as an alias, so
+    the second mention now blocks against it, which its basis does not
+    show. The retry accepts the first and defers the second, leaving it no
+    authorization; its choice then needs review with the first's entity
+    among its candidates, and once approved is made."""
+    wiki, client = stack
+    cohort = generate(Scale(sources=1, mentions=2, shared=0, claims=0))
+    with ReviewStore(tmp_path / "review.sqlite") as store:
+        ((entry, workflow),) = registered(cohort, tmp_path, client, store)
+        wiki.query_service.synchronize()
+        prepared = workflow.prepare_identities(new_entities(entry))
+        ids = mention_ids(prepared, entry)
+        assert set(map(bool, listed(prepared.review).values())) == {False}
+        decide_open(store, prepared.review)
+        before = set(wiki.entities)
+        wiki.after = 1
+        names = ("p1", "p2")
+        with cancellation_scope(wiki.stop), pytest.raises(RunCancelled):
+            workflow.apply_identities(names)
+        (made,) = set(wiki.entities) - before
+        item = client.wbi.item.get(made)
+        item.aliases.set("en", [entry.source.mentions[1].person.name])
+        write_existing(item, summary="fictional curator alias")
+        wiki.query_service.synchronize()
+
+        applied = workflow.apply_identities(names)
+        assert applied.deferred == (
+            additions.DeferredCreation(
+                ids["p2"], additions.UNREVIEWED_SIBLING, (ids["p1"],)
+            ),
+        )
+        assert applied.acceptance.awaiting_creation == ((ids["p2"],),)
+        assert set(applied.acceptance.snapshot.assignments) == {ids["p1"]}
+        registry = CreationRegistry(client)
+        assert [
+            a.mention.id for a in registry.reviewed_creation_authorizations()
+        ] == [ids["p1"]]
+        (publication,) = applied.publications
+        assert set(wiki.entities) - before == {made, publication.record_qid}
+
+        # The same scope again refuses with no effect: the deferred choice
+        # now has the first person's entity as an ordinary candidate.
+        wiki.query_service.synchronize()
+        revisions = len(wiki.revisions)
+        with pytest.raises(ReviewRefused):
+            workflow.apply_identities(names)
+        assert len(wiki.revisions) == revisions
+        current = workflow.prepare_identities()
+        assert statuses(current.review) == {
+            ids["p1"]: "applied",
+            ids["p2"]: "needs_review",
+        }
+        (proposal,) = (
+            p for p in current.review.proposals if p.mentions == (ids["p2"],)
+        )
+        evidence = proposal.basis["evidence"]["cohort_candidates"]
+        assert [c["qid"] for c in evidence["candidates"]] == [made]
+        assert additions.SIBLINGS not in evidence
+        decide_open(store, current.review)
+        finished = workflow.apply_identities(names)
+        assert finished.deferred == ()
+        assert set(finished.acceptance.snapshot.assignments) == set(
+            ids.values()
+        )
+
+
+def test_the_batched_benchmark_applies_each_register_by_one_acceptance(
+    tmp_path,
+):
+    """The benchmark's batched mode at the scale the lane measures it: a
+    register's assignment and creations are applied by one operation,
+    which authorizes, makes and indexes each creation and commits one
+    assignment revision for all of them."""
+    found = measure(BATCHED, tmp_path, batched=True)
+    assert found["batched"]
+    cohort = generate(BATCHED)
+    applications = [
+        op for op in found["operations"] if op["operation"] == "identity-apply"
+    ]
+    assert [op["source"] for op in applications] == [
+        sheet.number for sheet in cohort.sources
+    ]
+    for operation, sheet in zip(applications, cohort.sources, strict=True):
+        new = sum(not mention.shared for mention in sheet.mentions)
+        writes = operation["writes"]
+        assert writes["page:authorization"] == new
+        assert writes["page:binding-index"] == new
+        assert writes["page:assignment-commit"] == 1
+        assert writes["item-create"] == new + len(sheet.mentions)
 
 
 def test_source_change_stales_review_and_omitted_proposal_is_refreshed(

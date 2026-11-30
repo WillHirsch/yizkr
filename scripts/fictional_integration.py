@@ -186,6 +186,14 @@ REQUIRED_CASES = (
         "test_cluster_proposals",
         "test_cluster_choices_reach_review_application_and_graph_origins",
     ),
+    # A cohort-additions case, here for the room this group has under the
+    # longest group's time; like that module's other cases it runs before
+    # any case that leaves untyped legacy items, here the media cases.
+    Case(
+        "clusters",
+        "test_cohort_additions",
+        "test_two_homonymous_creations_are_made_by_one_protected_operation",
+    ),
     Case(
         "clusters",
         "test_media_uploads",
@@ -295,6 +303,18 @@ MEASUREMENT_CASES = (
         "assignment-cost",
         "test_assignment_cost",
         "test_assignment_path_cost_on_a_fresh_stack",
+    ),
+    # The same cohort with each mention's identity applied by a call of its
+    # own and with each register's by one call, each on a fresh stack.
+    Case(
+        "identity-cost-per-mention",
+        "test_assignment_cost",
+        "test_identity_cost_with_a_call_per_mention",
+    ),
+    Case(
+        "identity-cost-batched",
+        "test_assignment_cost",
+        "test_identity_cost_with_a_call_per_register",
     ),
 )
 

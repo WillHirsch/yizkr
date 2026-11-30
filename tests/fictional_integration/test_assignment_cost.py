@@ -1,15 +1,18 @@
 """The assignment path's cost on a fresh fictional stack, measured on demand.
 
-An opt-in measurement (`scripts/fictional_integration.py run --measure`),
-never a required case, on a stack of its own: the benchmark's smallest
-cohort goes through the real Wikibase and query service, every request
-counted at the transport by the kinds the offline benchmark counts, each
-operation and each wait for the query service timed. The same cohort is
-then measured against the in-memory fake in this process. The JUnit suite
-property `assignment_cost` keeps both reports and, for each operation, the
-request and write kinds whose counts differ between them, so the offline
-counts can be checked and scaled (docs/TESTING.md, "Assignment path
-cost"). Readings are authored fiction; no model is called.
+Opt-in measurements (`scripts/fictional_integration.py run --measure`),
+never required cases, each on a stack of its own: a benchmark cohort goes
+through the real Wikibase and query service, every request counted at the
+transport by the kinds the offline benchmark counts, each operation and
+each wait for the query service timed. The same cohort is then measured
+against the in-memory fake in this process. Each case's JUnit suite
+property keeps both reports and, for each operation, the request and write
+kinds whose counts differ between them, so the offline counts can be
+checked and scaled (docs/TESTING.md, "Assignment path cost"):
+`assignment_cost` for the smallest cohort, and `identity_cost_per_mention`
+and `identity_cost_batched` for the cohort `BATCHED` applied a mention or
+a register at a time, with the identities each applies per minute.
+Readings are authored fiction; no model is called.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ import time
 import pytest
 
 from tests.fixtures.assignment_cohort import (
+    BATCHED,
     REGRESSION,
     generate,
     measure,
@@ -128,3 +132,84 @@ def test_assignment_path_cost_on_a_fresh_stack(
     assert all("seconds" in operation for operation in live["operations"])
     assert live["sync_seconds_per_identity"] >= 0
     assert live["phases"]["claim-apply"]["writes"].get("item-update")
+
+
+def throughput(found: dict) -> dict:
+    """The identities a measured run applied per minute: over the wall
+    time of its identity review and application alone, and with its waits
+    for the query service added, every one of which precedes an identity
+    preparation or application."""
+    identities = found["per_identity"]["count"]
+    seconds = found["per_identity"]["seconds"] * identities
+    waits = found["sync_seconds"]
+    return {
+        "identities": identities,
+        "identity_seconds": seconds,
+        "sync_seconds": waits,
+        "per_minute": 60 * identities / seconds,
+        "per_minute_with_waits": 60 * identities / (seconds + waits),
+    }
+
+
+def measure_identities(client_config, directory, record, *, batched):
+    cohort = generate(BATCHED)
+    saved = saved_products(cohort, directory / "products")
+    client = WikiClient(client_config)
+    entities = len(client.list_entity_ids())
+    log = RequestLog()
+    with observing(log, client.config):
+        run = run_cohort(
+            saved,
+            cohort=cohort,
+            client=client,
+            workspace=directory / "workspace",
+            log=log,
+            synchronize=lambda: wait_for_index(client),
+            clock=time.perf_counter,
+            setup_entities=entities,
+            batched=batched,
+        )
+    run.setup = {"entities": entities}
+    live = report(run)
+    offline = measure(BATCHED, directory / "offline", batched=batched)
+    record(
+        "identity_cost_batched" if batched else "identity_cost_per_mention",
+        json.dumps(
+            {
+                "live": live,
+                "offline": offline,
+                "differences": differences(live, offline),
+                "throughput": throughput(live),
+            },
+            sort_keys=True,
+        ),
+    )
+    applications = [
+        op for op in live["operations"] if op["operation"] == "identity-apply"
+    ]
+    assert len(applications) == (
+        len(cohort.sources) if batched else cohort.identities
+    )
+    assert all("seconds" in operation for operation in live["operations"])
+
+
+def test_identity_cost_with_a_call_per_mention(
+    fictional_client, tmp_path, record_testsuite_property
+):
+    measure_identities(
+        fictional_client.config,
+        tmp_path,
+        record_testsuite_property,
+        batched=False,
+    )
+
+
+def test_identity_cost_with_a_call_per_register(
+    fictional_client, tmp_path, record_testsuite_property
+):
+    measure_identities(
+        fictional_client.config,
+        tmp_path,
+        record_testsuite_property,
+        batched=True,
+    )

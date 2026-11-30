@@ -598,7 +598,10 @@ class SourceIngestion:
     def apply_identities(
         self, local_ids: Collection[str]
     ) -> CohortApplication:
-        """Apply reviewed identities, at most one new entity per call."""
+        """Apply the selected mentions' reviewed identities, assignments and
+        new entities together, in one protected operation
+        (``apply_cohort_additions``); a new entity it defers is returned in
+        the result's ``deferred`` and needs refreshed review."""
         with self._workspace():
             products = self._registered()
             keys = tuple(sorted(set(local_ids)))

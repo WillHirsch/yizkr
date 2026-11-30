@@ -417,8 +417,8 @@ def prepare_cluster_proposals(
     Needs a deployment generation for the graph capture, as any candidate
     preparation does; on an instance with one and no assignment, every
     cluster proposes a new entity. Records no decision. Apply approved
-    choices with ``apply_cohort_additions`` and the returned request, one
-    creation for each protected call.
+    choices with ``apply_cohort_additions`` and the returned request, which
+    makes every approved creation of its scope in one protected operation.
     """
     derived = derive_cluster_choices(
         store, identity, sources, registry, increment=increment

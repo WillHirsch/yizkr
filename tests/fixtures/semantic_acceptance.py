@@ -414,3 +414,41 @@ def homonym_batches(
         ],
     )
     return daughter, widow
+
+
+def ursula_source(key: str) -> ReviewSource:
+    """One of the two Ursula Löbigs as durable review reads her: the
+    daughter in the family tree (``family-tree-1984``) or the widow in the
+    directory (``directory-1912``), each the one mention of her
+    ``homonym_batches`` batch, on the line of her source that names her and
+    with the name that line writes as her alias, and the source's text as
+    its one transcribed page."""
+    daughter, widow = homonym_batches()
+    case = source_case(key)
+    batch, line, alias = (
+        (daughter, 3, "Ursula")
+        if key == "family-tree-1984"
+        else (widow, 2, "Löbig, Ursula")
+    )
+    (entity,) = batch.entities
+    entity.mention_lines = [line]
+    entity.aliases = [alias]
+    reading = Transcription(
+        artifact=ArtifactRef(sha1=case.sha1),
+        text=case.text,
+        language=case.language,
+        engine="authored-fictional-text",
+        pages=[
+            TranscribedPage(
+                page=1,
+                start=0,
+                end=len(case.text),
+                status="transcribed",
+                provenance={
+                    "method": "text-layer",
+                    "engine": "authored-fictional-text",
+                },
+            )
+        ],
+    )
+    return ReviewSource(case.sha1, batch, reading)
