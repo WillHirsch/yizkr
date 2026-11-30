@@ -115,12 +115,11 @@ class ManifestItem(BaseModel):
     aliases: list[str] = []
     wikidata: str | None = Field(default=None, pattern=r"^Q\d+$")
     subclass_of: str | None = None
-    # Offerable to the extractor as an entity kind (the ADR-0007
-    # manifest pass). False for artifact types, controlled-vocabulary
-    # values, and infrastructure classes: real classes the extractor
-    # never types a *document-mentioned* entity as. The manifest is the
-    # one place this set is declared — the prompt renders it from here,
-    # less the kinds marked `extracted` false.
+    # The mark makes the item an entity kind. The kinds the extraction
+    # prompts let an entity be typed as (the ADR-0007 manifest pass) are
+    # these, less those marked `extracted` false (see `extracted`).
+    # Artifact types and infrastructure classes are not entity kinds. The
+    # manifest is the one place the entity kinds are declared.
     entity_kind: bool = False
     # A class of entities that is no entity kind: an artifact type, a
     # time period, an infrastructure class. With the entity kinds, these
