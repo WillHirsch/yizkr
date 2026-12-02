@@ -134,7 +134,7 @@ def item(pid: str, qid: str) -> dict:
     }
 
 
-def time(pid: str, stamp: str) -> dict:
+def dated(pid: str, stamp: str) -> dict:
     """A day of the Gregorian calendar."""
     return {
         "snaktype": "value",
@@ -210,7 +210,7 @@ CASES = {
                 {"property": "point_in_time", "value": day(1909, 3, 20)}
             ],
         ),
-        statement(item("P16", "Q106"), time("P17", "+1909-03-20T00:00:00Z")),
+        statement(item("P16", "Q106"), dated("P17", "+1909-03-20T00:00:00Z")),
     ),
     "string": (
         claim(
@@ -265,7 +265,7 @@ CASES = {
             day(1909, 3, 16),
             cited("burial-register-1909", "Gestorben: 16. März 1909"),
         ),
-        statement(time("P14", "+1909-03-16T00:00:00Z")),
+        statement(dated("P14", "+1909-03-16T00:00:00Z")),
     ),
     # arbitrary round values: the universe gives no coordinates
     "coordinate": (
@@ -407,7 +407,7 @@ def test_only_the_callers_resolver_gives_an_item_value_its_item():
     assert asked == [LocalRef(**BRUNNENRING), VocabRef(key="machine_assisted")]
     assert written == statement(
         item("P10", "Q999"),
-        time("P17", "+1939-07-28T00:00:00Z"),
+        dated("P17", "+1939-07-28T00:00:00Z"),
         item("P13", "Q999"),
     )
 
