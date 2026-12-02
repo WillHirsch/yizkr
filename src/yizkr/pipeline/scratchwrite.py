@@ -684,6 +684,19 @@ def run_alerts(run: RunDir) -> Any:
     )
 
 
+def named_run_alerts(runs: Path, name: str | None) -> Any:
+    """The alerts (run_alerts) of the run `name` names, found as the
+    scratch commands find one (yizkr.pipeline.scratch.resolve_run): a run
+    directory, the id of a run in `runs`, or `latest`. None when `name` is
+    None, for a site whose anomaly page says no run was named; a run it
+    cannot find is refused (ScratchRefused), never replaced by another."""
+    if name is None:
+        return None
+    from yizkr.pipeline.scratch import resolve_run
+
+    return run_alerts(RunDir(resolve_run(runs, name)))
+
+
 def query_service_probe(config: Any) -> Callable[[], tuple[list[str], int]]:
     """What the query service shows: (scratch runs, newest revision)
     (yizkr.staticsite.query_service_probe)."""

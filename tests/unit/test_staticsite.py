@@ -67,8 +67,9 @@ from yizkr.core.privacy import (
     people_selection,
 )
 from yizkr.model.schema import load_manifest, read_manifest_data
-from yizkr.pipeline.rundir import RunDir
-from yizkr.pipeline.scratchwrite import run_alerts
+from yizkr.pipeline.rundir import RunDir, ScratchRefused
+from yizkr.pipeline.scratch import DEFAULT_RUNS
+from yizkr.pipeline.scratchwrite import named_run_alerts, run_alerts
 from yizkr.queries.publish import load_templates, prefix_block, render
 from yizkr.staticsite import (
     RunAlerts,
@@ -5489,6 +5490,7 @@ class TestNewSingletons:
 # artifact registered under the title of an item with no hash
 DOCUMENT, FLAGGED = "0123456789ab", "fedcba987654"
 ALERTED_RUN = "20261006-090000"
+LATER_RUN = "20261007-090000"
 UNHASHED = "Q1431"
 
 
@@ -5637,22 +5639,63 @@ class TestTheAnomalyPage:
         queues = visible((site / "queues.html").read_text())
         assert "Anomalies (no run named)" in queues
 
-    def test_publish_site_refuses_a_run_it_cannot_find(self, tmp_path, capsys):
-        # a run the runs directory does not hold is refused before the
-        # site is built, never replaced by no run or by another
-        (tmp_path / "runs").mkdir()
-        out = tmp_path / "site"
-        status = cli.main(
-            [
-                "publish-site",
-                "--out",
-                str(out),
-                "--run",
-                ALERTED_RUN,
-                "--runs",
-                str(tmp_path / "runs"),
-            ]
+    def test_a_named_run_gives_the_page_its_alerts(self, tmp_path):
+        # the run is found as the scratch commands find one: by its id in
+        # the runs directory, by its directory, or as the latest there
+        runs = tmp_path / "runs"
+        alerted = RunDir(runs / ALERTED_RUN)
+        alerted.update_manifest(run_id=ALERTED_RUN)
+        raise_alerts(alerted)
+        later = RunDir(runs / LATER_RUN)
+        later.update_manifest(run_id=LATER_RUN)
+        later.alert(
+            stage="run",
+            check="anomaly-config",
+            subject="",
+            value=True,
+            carried=False,
         )
+        elsewhere = RunDir(tmp_path / "elsewhere" / OTHER_RUN)
+        elsewhere.update_manifest(run_id=OTHER_RUN)
+        named = {
+            ALERTED_RUN: (ALERTED_RUN, alerted),
+            str(elsewhere.path): (OTHER_RUN, elsewhere),
+            "latest": (LATER_RUN, later),
+        }
+        for name, (run, directory) in named.items():
+            given = named_run_alerts(runs, name)
+            assert given.run == run
+            assert list(given.alerts) == directory.alerts()
+        assert len(named_run_alerts(runs, ALERTED_RUN).alerts) == 6
+        assert named_run_alerts(runs, None) is None
+        with pytest.raises(ScratchRefused):
+            named_run_alerts(runs, OTHER_RUN)
+
+    def test_publish_site_refuses_a_run_it_cannot_find(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        # a run the runs directory does not hold is refused before the
+        # site is built, never replaced by no run or by another: not by
+        # the run of that id in the default runs directory either
+        monkeypatch.chdir(tmp_path)
+        RunDir(DEFAULT_RUNS / ALERTED_RUN).update_manifest(run_id=ALERTED_RUN)
+        runs = tmp_path / "runs"
+        runs.mkdir()
+        out = tmp_path / "site"
+        argv = [
+            "publish-site",
+            "--out",
+            str(out),
+            "--run",
+            ALERTED_RUN,
+            "--runs",
+            str(runs),
+        ]
+        # the command takes the run and the runs directory, so a refusal
+        # below is the run's, not a usage error's
+        args = cli.build_parser().parse_args(argv)
+        assert (args.run, args.runs) == (ALERTED_RUN, runs)
+        status = cli.main(argv)
         assert status == EXIT_REFUSED
         assert ALERTED_RUN in capsys.readouterr().err
         assert not out.exists()

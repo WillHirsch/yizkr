@@ -398,17 +398,16 @@ def cmd_reconcile_places(args) -> int:
 
 
 def cmd_publish_site(args) -> int:
-    from yizkr.pipeline.rundir import RunDir
-    from yizkr.pipeline.scratchwrite import run_alerts
+    from yizkr.pipeline.rundir import ScratchRefused
+    from yizkr.pipeline.scratchwrite import named_run_alerts
     from yizkr.staticsite import publish_site
 
     # the anomaly page shows the alerts of the run --run names, found as
     # the scratch commands find one; with none, it says no run was named
-    alerts = (
-        None
-        if args.run is None
-        else run_alerts(RunDir(_scratch_run_dir(args)))
-    )
+    try:
+        alerts = named_run_alerts(args.runs, args.run)
+    except ScratchRefused as exc:
+        sys.exit(str(exc))
     summary = publish_site(
         Config.load(args.env_file), args.out, clean=args.clean, alerts=alerts
     )
