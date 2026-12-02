@@ -1,7 +1,9 @@
 """Live validation of deaths and births on the person (ADR-0040; #687),
-through the write path, the privacy check and the non-privileged export.
-The static site's reading of them is checked in the required lane
-(tests/fictional_integration/test_static_site.py).
+through the privacy check and the non-privileged export. The required lane
+checks the static site's reading of them
+(tests/fictional_integration/test_static_site.py), and an unknown value
+written once and kept apart from a curator's no value
+(tests/fictional_integration/test_stored_shapes.py).
 
 A fictional fixture from the example universe (docs/EXAMPLES.md) writes:
 
@@ -11,8 +13,7 @@ A fictional fixture from the example universe (docs/EXAMPLES.md) writes:
 * a hypothetical "der selige Felix": Felix's date of death of unknown
   value alone, which releases him; and the same for a person whose one
   such statement a curator deprecated, who stays possibly living;
-* a curator's "no value" date of death, which releases no one, and is
-  never matched against an unknown value, either way;
+* a curator's "no value" date of death, which releases no one;
 * Eugen's age at death, "73 Jahre", alone, which releases him (Q1);
 * the 1958 letter's "вдова Вашего покойного брата Рудольфа": Nina
   widowed and her marriage to Rudolf `ended_by_death_of` him, which
@@ -20,9 +21,9 @@ A fictional fixture from the example universe (docs/EXAMPLES.md) writes:
   is possibly living, and keeps Rudolf.
 
 The first write is made again and writes no copy: the writer compares
-snak types, so an unknown value finds its own statement and never a
-curator's "no value". A curator-made death event still releases its
-principal (Q5): test_live_event_privacy.py covers it.
+snak types, so an unknown value finds its own statement. A curator-made
+death event still releases its principal (Q5):
+test_live_event_privacy.py covers it.
 
 Each source is registered with a fictional PNG of its own
 (register_fictional), and every item's label carries the session's
@@ -195,12 +196,6 @@ def batch(sources) -> ClaimBatch:
     )
 
 
-def deaths_of(client, qid: str) -> list:
-    properties, _ = client.vocabulary()
-    entity = client.wbi.item.get(qid)
-    return entity.claims.get(properties["date_of_death"])
-
-
 def deprecate_death(client, qid: str) -> None:
     """A curator's deprecated rank on the date of death of `qid`: an
     optional overlay (ADR-0002). Idempotent."""
@@ -273,97 +268,6 @@ def fixture_graph(client, config):
     qids |= {key: each.qid for key, each in registered.items()}
     wait_for_query_service(config, client, list(qids.values()))
     return qids
-
-
-def test_an_unknown_value_is_a_somevalue_snak_written_once(
-    client, fixture_graph
-):
-    (statement,) = deaths_of(client, fixture_graph["felix"])
-    assert statement.mainsnak.snaktype == WikibaseSnakType.UNKNOWN_VALUE
-    assert statement.rank == WikibaseRank.NORMAL
-    # Cäcilie's two, the unknown and the dated, coexist
-    snaks = sorted(
-        s.mainsnak.snaktype.value
-        for s in deaths_of(client, fixture_graph["caecilie"])
-    )
-    assert snaks == ["somevalue", "value"]
-
-
-def test_an_unknown_value_never_matches_a_no_value(client, config):
-    """The writer writes an unknown value onto a person who holds only a
-    curator's "no value": a statement of its own, the two never one."""
-    source = register_fictional(
-        client, f"Deaths fixture no-value source {MARK}", "certificate"
-    )
-    person = {
-        "kind": "local",
-        "local_id": "deaths-no-value-then-unknown",
-        "label": f"Agnes Löbig, then the late ({MARK})",
-        "instance_of": "human",
-    }
-    first = write_mapped(
-        BatchWriter(client),
-        ClaimBatch.model_validate(
-            {
-                "extraction_run": {
-                    "model_identifier": "integration-test",
-                    "pipeline_version": "0.0.0",
-                    "started_at": datetime.now(UTC).isoformat(),
-                },
-                "claims": [
-                    {
-                        "subject": person,
-                        "property": "religion",
-                        "value": {
-                            "type": "monolingual",
-                            "value": {"text": "lutherisch", "language": "de"},
-                        },
-                        "source": {
-                            "artifact": source.ref.model_dump(mode="json"),
-                            "transcription_excerpt": {
-                                "text": "lutherisch",
-                                "language": "de",
-                            },
-                        },
-                    }
-                ],
-            }
-        ),
-    )
-    qid = first.created_items[person["local_id"]]
-    add_no_value(client, qid, source.qid)
-    unknown = ClaimBatch.model_validate(
-        {
-            "extraction_run": {
-                "model_identifier": "integration-test",
-                "pipeline_version": "0.0.0",
-                "started_at": datetime.now(UTC).isoformat(),
-            },
-            "claims": [
-                {
-                    "subject": person,
-                    "property": "date_of_death",
-                    "value": UNKNOWN,
-                    "source": {
-                        "artifact": source.ref.model_dump(mode="json"),
-                        "transcription_excerpt": {
-                            "text": LATE_FELIX,
-                            "language": "de",
-                        },
-                    },
-                }
-            ],
-        }
-    )
-    written = write_mapped(BatchWriter(client), unknown)
-    assert written.written == 1
-    assert sorted(
-        s.mainsnak.snaktype.value for s in deaths_of(client, qid)
-    ) == ["novalue", "somevalue"]
-    # and again: the unknown value finds its own statement
-    again = write_mapped(BatchWriter(client), unknown)
-    assert again.written == 0
-    assert len(deaths_of(client, qid)) == 2
 
 
 def test_the_check_releases_by_an_unknown_value_and_an_age(
