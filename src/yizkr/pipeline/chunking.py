@@ -55,7 +55,7 @@ from yizkr.core.cancellation import (
 from yizkr.core.file_writes import atomic_write_text
 from yizkr.core.verbatim import Transcript, words
 from yizkr.model.schema import load_acceptance
-from yizkr.pipeline import preparation
+from yizkr.pipeline import place_links, preparation
 from yizkr.pipeline.claim_naming import claim_id
 from yizkr.pipeline.extract import (
     ExtractionFailed,
@@ -489,6 +489,10 @@ SIDE_OUTPUTS = (
     # the statement about the document's preparation that the reading
     # quoted (yizkr.pipeline.preparation): local, never in a report
     "preparation.json",
+    # the container mentions and link claims the merge derived from the
+    # place records, and each link it left out, with its reason
+    # (yizkr.pipeline.place_links): local, never in a report
+    place_links.SIDE_OUTPUT,
     # Original and corrective model answers, retained without response cache.
     "corrections.json",
 )
@@ -534,8 +538,8 @@ class ChunkedClaimExtractor:
 
     `state_dir`, when given, receives the advisory side outputs of a
     complete extraction: `coverage.json`, and `rejects.json`,
-    `gaps.ndjson`, `containers.json`, `quotes.json` and
-    `preparation.json` when there are any (a file the extraction no
+    `gaps.ndjson`, `containers.json`, `quotes.json`, `preparation.json`
+    and `place_links.json` when there are any (a file the extraction no
     longer has anything for is removed).
 
     With `read_preparation`, the entity manifest also reads the
@@ -555,7 +559,10 @@ class ChunkedClaimExtractor:
     would end with no claims for want of a usable answer raises
     ExtractionFailed instead (`_refuse_empty`), so a batch without claims
     is returned only when the answers the extractor accepted say the
-    document holds none.
+    document holds none. Both judge the claims the model's answers gave,
+    never the rows the merge derives from the place records
+    (place_links), which can neither rescue an extraction nor fill an
+    empty one.
     """
 
     def __init__(
@@ -636,6 +643,9 @@ class ChunkedClaimExtractor:
         self._marked = {"marked": 0, "straddling": 0, "unlocated": 0}
         self.attention: list[str] = []
         self._rejects: list[dict] = []
+        # the claims the model's answers gave that validation kept, before
+        # the merge derived any from the place records (place_links)
+        self._model_claims = 0
 
     # -- helpers ---------------------------------------------------------
 
@@ -1296,6 +1306,7 @@ class ChunkedClaimExtractor:
         self.fallback = {}
         self.attention = []
         self._rejects = []
+        self._model_claims = 0
         self.used_fallback_manifest = False
         self.used_fallback_segmentation = False
         self._refusals = {}
@@ -1532,7 +1543,7 @@ class ChunkedClaimExtractor:
             and self.context.has_context
             and self.incomplete_reasons
         ):
-            self._refuse_empty(batch, chunks=total)
+            self._refuse_empty(chunks=total)
         self.attention = self._attention(batch, chunks=total)
         if self.read_preparation:
             self.attention += preparation.attention(
@@ -1575,9 +1586,10 @@ class ChunkedClaimExtractor:
 
     def _attention(self, batch: ClaimBatch, *, chunks: int) -> list[str]:
         """What a reader of the batch should know: each fallback tier
-        taken, with its reason, and why a batch without claims is empty.
-        Only a claim-free batch gets this far without claims
-        (_refuse_empty)."""
+        taken, with its reason, and why the model's answers gave no claim,
+        beside any claim the merge derived from the place records
+        (place_links). Only an extraction whose answers say the document
+        holds no claim gets this far without one (_refuse_empty)."""
         reasons = []
         if self.used_fallback_manifest:
             reasons.append(
@@ -1589,7 +1601,7 @@ class ChunkedClaimExtractor:
                 "segmentation fell back to line windows: "
                 f"{self.fallback['segmentation']}"
             )
-        if not batch.claims:
+        if not self._model_claims:
             reasons.append(
                 "no claims extracted: "
                 f"{self._why_empty(chunks, named=len(batch.entities))}"
@@ -1647,10 +1659,11 @@ class ChunkedClaimExtractor:
                     ),
                 )
 
-    def _refuse_empty(self, batch: ClaimBatch, *, chunks: int) -> None:
-        """Raise ExtractionFailed when the batch holds no claims because
-        the model's answers could not be used, rather than hand on an empty
-        batch that reads as a claim-free document's:
+    def _refuse_empty(self, *, chunks: int) -> None:
+        """Raise ExtractionFailed when the model's answers gave the batch
+        no claim because they could not be used, rather than hand on a
+        batch that reads as a claim-free document's, whatever the merge
+        derived from the place records (place_links):
 
         - chunks failed;
         - the chunks' answers held objects the parser could not read as
@@ -1664,11 +1677,11 @@ class ChunkedClaimExtractor:
         no view, so each run makes the extraction again, from the LLM
         cache at no engine cost, and a parser fix reaches it.
 
-        Otherwise a batch without claims is claim-free, on the word of the
-        answers the extractor accepted, the line-range tier's included
-        when it stood in for a refused manifest (ADR-0032 §5), and
-        `attention` says why."""
-        if batch.claims:
+        Otherwise the document holds no claim, on the word of the answers
+        the extractor accepted, the line-range tier's included when it
+        stood in for a refused manifest (ADR-0032 §5), and `attention`
+        says why."""
+        if self._model_claims:
             return
         causes = []
         if self.failed_chunks:
@@ -1730,7 +1743,8 @@ class ChunkedClaimExtractor:
         text: str | None = None,
         reading: Any = _UNREAD,
         stated: SourceReference | None = None,
-        transcription: Transcription | None = None,
+        *,
+        transcription: Transcription,
     ) -> tuple[ClaimBatch, dict[str, str]]:
         """Merge chunk claims into one validated batch, each claim citing
         `artifact`, the page number printed on its page where
@@ -1754,7 +1768,19 @@ class ChunkedClaimExtractor:
         the coverage (`machine_assisted`) and, when it
         quoted a statement, kept in the side output `preparation.json`.
         `_UNREAD`, for an extractor that reads none, leaves the claims as
-        the chunks gave them."""
+        the chunks gave them.
+
+        Once the claims are validated, and before they are marked and
+        audited, a manifest's batch gains the container mentions and the
+        `part_of` claims that its place records state, as the step that
+        derives them reads `transcription` (place_links.derive). Each
+        derived claim is put through the checks above that a model claim
+        passes: cited as one, its source part bound, and validated against
+        the manifest with the mentions the step adds. One that fails is
+        left out, never a reject. The coverage gives the step's counts
+        (`place_links`), and the side output `place_links.json` lists the
+        rows it derived and each link it left out; the line-range tier
+        makes no records and gives neither."""
         raw_claims: list[dict] = []
         transform_rejects: list[dict] = []
         gaps: list[dict] = []
@@ -1838,6 +1864,45 @@ class ChunkedClaimExtractor:
         self._rejects = rejects
         if reason := support_failure(rejects):
             self.incomplete_reasons.append(reason)
+        self._model_claims = len(batch.claims)
+
+        def admit(claim: dict, listed: list[EntityRecord]) -> Claim | str:
+            """A claim the place records give, as the claims above were:
+            cited (cite_artifact), its source part bound
+            (bind_source_support) and validated against the manifest of
+            `listed` (salvage_valid_claims); else why it is left out."""
+            cited = cite_artifact([claim], artifact, printed_pages)
+            bound, unbound = bind_source_support(
+                cited,
+                transcription,
+                allow_literal_quote=(
+                    self.context is not None and self.context.has_context
+                ),
+            )
+            if unbound:
+                return place_links.SOURCE_PART_UNBOUND
+            checked, rejected = salvage_valid_claims(
+                bound,
+                run,
+                entities=[entity.model_dump(mode="json") for entity in listed],
+                placed=placed,
+                dropped=self._dropped_kinds,
+                primary_transcription=primary_transcription,
+            )
+            if rejected:
+                return place_links.CLAIM_REJECTED
+            return checked.claims[0]
+
+        derivation = None
+        if entities is not None:
+            derivation = place_links.derive(
+                batch,
+                transcription,
+                self._containers,
+                admit,
+                reserved=self._dropped_kinds,
+            )
+            batch = derivation.batch
         self._marked = {"marked": 0, "straddling": 0, "unlocated": 0}
         if reading is not _UNREAD:
             claims, self._marked = preparation.mark(
@@ -1871,6 +1936,12 @@ class ChunkedClaimExtractor:
             extras["quotes.json"] = json.dumps(
                 self._quotes, indent=2, ensure_ascii=False
             )
+        if derivation is not None:
+            listed = derivation.side_output()
+            if listed is not None:
+                extras[place_links.SIDE_OUTPUT] = json.dumps(
+                    listed, indent=2, ensure_ascii=False
+                )
         if entities is not None:
             coverage = self._manifest_coverage(entities, batch)
         else:
@@ -1901,6 +1972,8 @@ class ChunkedClaimExtractor:
         }
         if quotes is not None:
             coverage["quotes"] = quotes["counts"]
+        if derivation is not None:
+            coverage["place_links"] = derivation.counts()
         if reading is not _UNREAD:
             coverage["machine_assisted"] = preparation.coverage(
                 reading, self._marked, dropped
@@ -1930,7 +2003,11 @@ class ChunkedClaimExtractor:
         claims dropped for restating one, and the record name parts that
         are an appellation; and the notes by category. A mention
         of a kind that takes a record but has none is recordless: its
-        record was set aside, or never given. Nothing in it quotes a label."""
+        record was set aside, or never given. The entities and records it
+        counts are the manifest's alone, never the container mentions the
+        merge added (place_links), which the step's own counts give; the
+        claims it reads are the batch's, those the merge derived among
+        them. Nothing in it quotes a label."""
         subject_ids = {
             claim.subject.local_id
             for claim in batch.claims
