@@ -673,23 +673,60 @@ class TestTheDiff:
         }
         assert rows["content.place_links.absent.predating"]["delta"] == 0
 
-    def test_a_reason_one_side_lacks_is_0_there(self, tmp_path, documents):
+    @pytest.mark.parametrize(
+        ("lacking", "tallied"),
+        [
+            (
+                1,
+                (
+                    (
+                        "left_out_by_reason",
+                        place_links.NAMED_ONLY_BY_THE_PLACE,
+                    ),
+                    (
+                        "critique",
+                        "derived_claims_by_category",
+                        "misapplied_property",
+                    ),
+                    (
+                        "critique",
+                        "added_containers_by_category",
+                        "evidence_does_not_state",
+                    ),
+                ),
+            ),
+            (
+                2,
+                (
+                    ("admission", "added_mentions_by_outcome", "anchored"),
+                    ("admission", "derived_claims_by_outcome", "located"),
+                ),
+            ),
+        ],
+        ids=["reason-and-categories", "outcomes"],
+    )
+    def test_a_name_one_side_lacks_is_0_there(
+        self, tmp_path, documents, lacking, tallied
+    ):
         """The tallies by reason, category and outcome keep only the
-        names they counted: a name one report lacks is 0 on its side."""
-        baseline = build(tmp_path / "baseline", documents[0])["aggregate"]
-        run = build(tmp_path / "run", *documents[:3])["aggregate"]
-        rows = {r["figure"]: r for r in rundiff.figures(baseline, run)}
-        reason = "content.place_links.left_out_by_reason." + (
-            place_links.NAMED_ONLY_BY_THE_PLACE
-        )
-        assert (rows[reason]["baseline"], rows[reason]["delta"]) == (0, 1)
-        restated = "content.place_links.links_restated"
-        assert (rows[restated]["baseline"], rows[restated]["delta"]) == (0, 1)
-        category = (
-            "content.place_links.critique.derived_claims_by_category."
-            "unsupported_containment"
-        )
-        assert (rows[category]["baseline"], rows[category]["delta"]) == (
-            1,
-            1,
-        )
+        names they counted: a name the baseline's tally lacks, where the
+        run's counts it, is 0 on the baseline's side, and its delta is the
+        run's count. The baseline is one document of the run: the chain
+        whose manifest gives Kreis Mockburg, which leaves no link out and
+        whose critic finds only unsupported containment; or Rekau, which
+        derives no row."""
+        baseline = build(tmp_path / "baseline", documents[lacking])
+        run = build(tmp_path / "run", *documents[:3])
+        rows = {
+            r["figure"]: r
+            for r in rundiff.figures(baseline["aggregate"], run["aggregate"])
+        }
+        for *path, name in tallied:
+            tally = section(baseline)
+            for key in path:
+                tally = tally[key]
+            assert name not in tally
+            row = rows[".".join(("content", "place_links", *path, name))]
+            assert row["baseline"] == 0
+            assert row["run"] > 0
+            assert row["delta"] == row["run"]
