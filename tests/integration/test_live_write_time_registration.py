@@ -1,8 +1,8 @@
 """Live write-time registration (#103): the write's registration of a
 deck (the scratch driver's WriteRegistration) registers the deck, its
-slides as page fragments, and its image from the record the stages before
-the write keep of it, each found or made by the SHA-1 of its media; a
-second write registers nothing new.
+slides as page fragments, and the image the deck's container inventory
+binds, `part of` the deck on each slide that paints it, each found or
+made by the SHA-1 of its media; a second write registers nothing new.
 
 Fictional synthetic media only (docs/EXAMPLES.md). The deck's image
 carries a marker of the session's own (conftest.fixture_mark), and the
@@ -38,8 +38,8 @@ pytestmark = pytest.mark.live
 
 # what the fixture is; a change to it gives the fixture new bytes
 FIXTURE = (
-    "#103: the family firm's deck of three slides, the shop front on the "
-    "first two"
+    "#103: the family firm's deck of three slides, the shop front painted "
+    "on the first two"
 )
 SESSION = fixture_mark(FIXTURE, registrar, scratch, write_registration)
 
@@ -54,11 +54,23 @@ def sha1(data: bytes) -> str:
 
 DECK_TITLE = f"Integration-test Hutmacherei deck {sha1(SHOP_FRONT)[:8]}"
 SLIDES = 3
+# a picture whose fill paints the image the slide relates as rId7: the
+# deck's inventory places an image only on a slide that paints it, and a
+# relationship alone places it on no slide (docs/INGESTION_CONTRACT.md,
+# "Source identity and attribution")
+PICTURE = (
+    "<p:pic><p:nvPicPr>"
+    '<p:cNvPr id="7" name="shop front"/><p:cNvPicPr/><p:nvPr/>'
+    "</p:nvPicPr><p:blipFill>"
+    '<a:blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/'
+    '2006/relationships" r:embed="rId7"/>'
+    "</p:blipFill><p:spPr/></p:pic>"
+)
 
 
 def build_deck(path):
-    """The family firm's deck: three slides, the shop front on the first
-    two. The same bytes throughout the session."""
+    """The family firm's deck: three slides, the shop front painted on the
+    first two. The same bytes throughout the session."""
     presentation = (
         "<p:presentation"
         ' xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"'
@@ -88,13 +100,13 @@ def build_deck(path):
             ),
         )
         for n in range(1, SLIDES + 1):
-            put(
-                archive,
-                f"ppt/slides/slide{n}.xml",
-                slide_xml([f"Hutmacherei zum Blauen Hut, slide {n}"]),
-            )
+            painted = n < 3
+            body = slide_xml([f"Hutmacherei zum Blauen Hut, slide {n}"])
+            if painted:
+                body = body.replace("</p:spTree>", PICTURE + "</p:spTree>")
+            put(archive, f"ppt/slides/slide{n}.xml", body)
             links = (
-                [("rId7", IMAGE_REL, "../media/image1.png")] if n < 3 else []
+                [("rId7", IMAGE_REL, "../media/image1.png")] if painted else []
             )
             put(
                 archive, f"ppt/slides/_rels/slide{n}.xml.rels", rels_xml(links)
@@ -187,7 +199,8 @@ def test_the_write_registers_a_deck_its_slides_and_its_image(client, tmp_path):
             orchestrator.registration, client=lambda: client
         )
         (doc,) = orchestrator.documents()
-        # the record of the deck's image is made when the write finds none
+        # no stage ran before this write: it prepares and keeps the deck's
+        # container inventory itself, from the deck's bytes
         deck = registration.register(doc)
         assert "  derived media: 1 registered" in lines
         return deck
@@ -207,6 +220,9 @@ def test_the_write_registers_a_deck_its_slides_and_its_image(client, tmp_path):
     for claim in claims[properties["part_of"]]:
         if value(claim["mainsnak"]) == deck:
             assert deck in cited(client, claim)
+            # painted on each slide that relates it: every `part of` the
+            # deck names a slide, and none leaves the image unplaced
+            assert claim.get("qualifiers", {}).get(properties["page_number"])
     kinds = {value(c["mainsnak"]) for c in claims[properties["instance_of"]]}
     assert items["photograph"] in kinds
     # its bytes are one file on the wiki, the one its item names
