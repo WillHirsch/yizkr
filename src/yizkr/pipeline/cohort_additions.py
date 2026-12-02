@@ -283,8 +283,11 @@ def prepare_cohort_additions(
     creating. Each ``assign`` or ``new_entity`` choice's basis lists, under
     ``SIBLINGS``, the other creating mentions whose reviewed entity the
     blocker offers for its mention, and leaves every creating mention's
-    authorization and item, its own included, out of its candidates and
-    pending creations, even once a curator types the item. A sibling is
+    authorization, its own included, out of its candidates and pending
+    creations. A creating mention's item is no candidate of any creating
+    mention's choice, even once a curator types the item; an ``assign``
+    choice whose mention blocks against the typed item's row has it as a
+    candidate, bound through the creation's recovered binding. A sibling is
     named by mention, never by proposal or authorization, and shown by the
     label, aliases and kind its review shows, so its entry does not change
     while it is proposed, approved, authorized or created, and a change in

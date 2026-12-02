@@ -870,6 +870,96 @@ def test_a_curator_typing_an_interrupted_creation_keeps_every_approval(
         ).binding.qid == (made)
 
 
+def test_an_assignment_returns_to_review_for_a_typed_sibling_item(
+    stack, tmp_path
+):
+    """A register's assignment and two creations: the operation is stopped
+    once the first creation's item is written, and a curator then makes
+    that item a human with the assigned person's name as its official
+    name. The assignment's mention now blocks against that item, which its
+    reviewer has not seen: its choice returns to review with the item, a
+    bound candidate, beside its target, while both creation approvals
+    stand. The same scope refuses with no effect until the assignment is
+    decided again, then accepts it to its target and the interrupted
+    creation with its item."""
+    wiki, client = stack
+    cohort = generate(Scale(sources=2, mentions=3, shared=1 / 3, claims=0))
+    with ReviewStore(tmp_path / "review.sqlite") as store:
+        (first, one), (second, two) = registered(
+            cohort, tmp_path, client, store
+        )
+        wiki.query_service.synchronize()
+        prepared = one.prepare_identities(new_entities(first))
+        decide_open(store, prepared.review)
+        made = one.apply_identities(
+            tuple(m.local_id for m in first.source.mentions)
+        )
+        targets = {b.entity_id: b for b in made.request.current_targets}
+        ids = mention_ids(prepared, first)
+        entities = {
+            m.person.key: targets[
+                made.acceptance.snapshot.assignments[ids[m.local_id]].entity_id
+            ]
+            for m in first.source.mentions
+        }
+        wiki.query_service.synchronize()
+        prepared = two.prepare_identities(new_entities(second, entities))
+        ids = mention_ids(prepared, second)
+        decide_open(store, prepared.review)
+        (shared,) = (m for m in second.source.mentions if m.shared)
+        target = entities[shared.person.key]
+        local = tuple(m.local_id for m in second.source.mentions)
+        before = set(wiki.entities)
+        wiki.after = 1
+        with cancellation_scope(wiki.stop), pytest.raises(RunCancelled):
+            two.apply_identities(local)
+        (typed,) = set(wiki.entities) - before
+        item = client.wbi.item.get(typed)
+        curator_official_name(client, item, shared.person.name)
+        write_existing(item, summary="fictional curator edit")
+        wiki.query_service.synchronize()
+
+        current = two.prepare_identities()
+        assert statuses(current.review) == {
+            ids[m.local_id]: "needs_review" if m.shared else "applied"
+            for m in second.source.mentions
+        }
+        (assign,) = (
+            p
+            for p in current.review.proposals
+            if p.mentions == (ids[shared.local_id],)
+        )
+        candidates = assign.basis["evidence"]["cohort_candidates"][
+            "candidates"
+        ]
+        assert {c["qid"] for c in candidates} == {target.qid, typed}
+        assert all(c.get("binding") for c in candidates)
+        revisions = len(wiki.revisions)
+        with pytest.raises(ReviewRefused):
+            two.apply_identities(local)
+        assert len(wiki.revisions) == revisions
+
+        decide_open(store, current.review)
+        applied = two.apply_identities(local)
+        assert applied.deferred == ()
+        assignments = applied.acceptance.snapshot.assignments
+        assert set(ids.values()) <= set(assignments)
+        assert assignments[ids[shared.local_id]].entity_id == (
+            target.entity_id
+        )
+        registry = CreationRegistry(client)
+        # the interrupted creation, first in its mention's order, has the
+        # item the curator typed
+        first_new, second_new = (
+            registry.binding(assignments[ids[name]].entity_id).binding.qid
+            for name in sorted(
+                m.local_id for m in second.source.mentions if not m.shared
+            )
+        )
+        assert first_new == typed
+        assert second_new not in {typed, target.qid}
+
+
 def test_the_batched_benchmark_applies_each_register_by_one_acceptance(
     tmp_path,
 ):

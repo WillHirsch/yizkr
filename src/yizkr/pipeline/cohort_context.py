@@ -338,8 +338,12 @@ def matching_candidates(
     review gives before its item exists, so the list stays the same as a
     sibling is authorized and created. A sibling's item that the graph's
     roster holds, once a curator types it, is likewise no candidate of any
-    mention, its own included. Once a sibling's assignment is accepted,
-    its creation is an ordinary candidate.
+    creating mention, its own included: ``OperationSiblings`` blocks each
+    remaining creation against that row before authorizing it. Any other
+    mention whose entity blocks against that row has the item as a
+    candidate, bound through the creation's recovered binding, so an
+    assignment's reviewer sees it. Once a sibling's assignment is
+    accepted, its creation is an ordinary candidate.
     """
     creating = dict(creating or {})
     graph = match_cohort(
@@ -352,8 +356,8 @@ def matching_candidates(
         for creation in context.creations
         if creation.authorization.mention.id not in creating
     )
-    withheld = {
-        creation.binding.qid
+    sibling_items = {
+        creation.binding.qid: creation.binding
         for creation in context.creations
         if creation.binding is not None
         and creation.authorization.mention.id in creating
@@ -373,6 +377,9 @@ def matching_candidates(
         key = (match.artifact_sha1, match.local_id)
         selected = operational.get(key, ())
         pending = tuple(c for c in selected if c.binding is None)
+        withheld = (
+            set(sibling_items) if match.mention_id in creating else set()
+        )
         by_qid = {
             candidate.qid: []
             for candidate in match.candidates
@@ -425,7 +432,7 @@ def matching_candidates(
                 if registered is not None
                 else creations[0].binding
                 if creations
-                else None
+                else sibling_items.get(qid)
             )
             blockers = set(candidate.blockers if candidate is not None else ())
             if qid not in context.projection.entity_revisions:
@@ -512,11 +519,11 @@ class OperationSiblings:
     It starts from the sibling creations (``CohortCandidates.creating``)
     bound in the context the operation captured, an earlier attempt's
     included, with the terms their items hold then and the graph's row of
-    an item a curator has typed, which preparation shows as no candidate,
-    and takes each creation the operation makes as it is made. Within the
-    operation no other writer changes an item, so a creation's terms are
-    those of its initial payload, and its candidacy comes from its own
-    authorization rather than from the query service."""
+    an item a curator has typed, which preparation shows as no candidate
+    of a creating mention, and takes each creation the operation makes as
+    it is made. Within the operation no other writer changes an item, so a
+    creation's terms are those of its initial payload, and its candidacy
+    comes from its own authorization rather than from the query service."""
 
     def __init__(
         self,
