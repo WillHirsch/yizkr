@@ -139,6 +139,17 @@ REQUIRED_CASES = (
         "test_production_queries",
         "test_the_gallery_and_the_map_name_media_and_connections",
     ),
+    # A cohort-additions case. Like that module's other cases it runs
+    # before any case that leaves untyped legacy items, and before the
+    # write-query case writes a person of its people's name with no
+    # indexed binding, so first in its group. It is in this group, the
+    # shortest of the four that start at once, so that this group and the
+    # short group that then takes its stack still end near the longest.
+    Case(
+        "write-query",
+        "test_cohort_additions",
+        "test_two_homonymous_creations_are_made_by_one_protected_operation",
+    ),
     Case(
         "write-query",
         "test_container_sources",
@@ -185,14 +196,6 @@ REQUIRED_CASES = (
         "clusters",
         "test_cluster_proposals",
         "test_cluster_choices_reach_review_application_and_graph_origins",
-    ),
-    # A cohort-additions case, here for the room this group has under the
-    # longest group's time; like that module's other cases it runs before
-    # any case that leaves untyped legacy items, here the media cases.
-    Case(
-        "clusters",
-        "test_cohort_additions",
-        "test_two_homonymous_creations_are_made_by_one_protected_operation",
     ),
     Case(
         "clusters",

@@ -83,12 +83,13 @@ WHEN = "2026-01-01T12:00:00Z"
 
 
 @contextmanager
-def _stopped_after_item_creation(client):
-    """Stop the operation run inside, once it has written its first new
-    item and before the registry's receipt for it: a response hook on the
-    client's session cancels the operation's cancellation scope, so the
-    writer stops at its next cancellation check. Yields the IDs of the
-    items written before the stop, which must come."""
+def _stopped_after_item_creation(client, items=1):
+    """Stop the operation run inside, once it has written `items` new items
+    and before the registry's receipt for the last of them: a response
+    hook on the client's session cancels the operation's cancellation
+    scope, so the writer stops at its next cancellation check. Yields the
+    IDs of the items written before the stop, in order, which must
+    come."""
     stop = Cancellation()
     written = []
 
@@ -96,12 +97,13 @@ def _stopped_after_item_creation(client):
         body = response.request.body or ""
         sent = parse_qs(body.decode() if isinstance(body, bytes) else body)
         if (
-            not written
+            len(written) < items
             and sent.get("action") == ["wbeditentity"]
             and sent.get("new") == ["item"]
         ):
             written.append(response.json()["entity"]["id"])
-            stop.cancel("fictional interruption after an item creation")
+            if len(written) == items:
+                stop.cancel("fictional interruption after an item creation")
 
     session = client.login.get_session()
     session.hooks["response"].append(hook)
@@ -931,11 +933,16 @@ def test_two_homonymous_creations_are_made_by_one_protected_operation(
 ):
     """The two Ursula Löbigs, the daughter in the family tree and the widow
     in the directory, proposed as new entities together: each one's
-    reviewed basis shows the other, and one protected application makes
-    both. Stopped once its first item is written and before that item's
-    registry receipt, the operation resumes with the same ID through the
-    creation's intent, makes the second without the first being indexed,
-    and accepts both; a repeat changes nothing."""
+    reviewed basis shows the other. One protected operation makes both
+    items under one acquisition of the server exclusion, blocking the
+    second against the first's row from its own authorization and payload,
+    and is stopped once the second item is written and before that item's
+    registry receipt. The retry, with the same operation ID, recovers the
+    second creation through its intent, makes no further item and accepts
+    both, each authorized by the decision that listed the other. That a
+    repeat of a finished application changes nothing, the module's cohort
+    case shows on a real stack for an assignment, and the unit tests for a
+    batch of creations."""
     client = WikiClient(fictional_client.config)
     registry = CreationRegistry(client)
     sources = (
@@ -988,18 +995,22 @@ def test_two_homonymous_creations_are_made_by_one_protected_operation(
         }
         before = set(client.list_entity_ids())
 
-        with _stopped_after_item_creation(client) as interrupted:
+        with _stopped_after_item_creation(client, items=2) as interrupted:
             _apply(store, request, registry, tmp_path, "homonyms")
-        (made,) = interrupted
-        assert set(client.list_entity_ids()) - before == {made}
+        assert set(client.list_entity_ids()) - before == set(interrupted)
         authorizations = {
             authorization.mention.id: authorization
             for authorization in registry.reviewed_creation_authorizations()
             if authorization.mention.id in decisions
         }
-        assert set(authorizations) == {first}
-        recovered = registry.reviewed_creation_binding(authorizations[first])
-        assert recovered is not None and recovered.qid == made
+        assert set(authorizations) == {first, second}
+        # the items the stopped operation wrote, in its order, are those of
+        # its two creations' intents
+        recovered = [
+            registry.reviewed_creation_binding(authorizations[mention])
+            for mention in (first, second)
+        ]
+        assert [binding.qid for binding in recovered] == interrupted
         assert decisions.keys().isdisjoint(
             registry.assignment_snapshot().assignments
         )
@@ -1007,18 +1018,15 @@ def test_two_homonymous_creations_are_made_by_one_protected_operation(
         applied = _apply(store, request, registry, tmp_path, "homonyms")
         assert applied.deferred == ()
         assignments = applied.acceptance.snapshot.assignments
-        entities = {
-            mention: registry.binding(assignments[mention].entity_id).binding
+        assert [
+            registry.binding(assignments[mention].entity_id).binding.qid
             for mention in (first, second)
-        }
-        assert entities[first].qid == made
-        assert entities[second].qid != made
+        ] == interrupted
         records = {
             publication.record_qid for publication in applied.publications
         }
         assert set(client.list_entity_ids()) - before == {
-            made,
-            entities[second].qid,
+            *interrupted,
             *records,
         }
         for authorization in registry.reviewed_creation_authorizations():
@@ -1032,12 +1040,6 @@ def test_two_homonymous_creations_are_made_by_one_protected_operation(
                         "evidence"
                     ]["cohort_candidates"][SIBLINGS]
                 ] == [other]
-
-        _synchronize(client)
-        frozen = watermark(client)
-        repeated = _apply(store, request, registry, tmp_path, "homonyms")
-        assert repeated.acceptance.snapshot == applied.acceptance.snapshot
-        assert watermark(client) == frozen
 
 
 def test_saved_image_reading_reaches_reviewed_claim_application(
