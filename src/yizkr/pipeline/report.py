@@ -156,6 +156,7 @@ from yizkr.pipeline.anomalies import (
     OUTPUT_LIMIT_REACHED,
     RECHECK_EVENT,
     Checks,
+    derived_claims,
     route,
 )
 from yizkr.pipeline.claim_review import (
@@ -1415,6 +1416,7 @@ def _read_views(document: Document, directory: Path, state: dict) -> None:
             e for e in _list(batch.get("entities")) if isinstance(e, dict)
         ]
         claims = [c for c in _list(batch.get("claims")) if isinstance(c, dict)]
+        coverage = _json(directory / "extraction" / "coverage.json")
         views["batch"] = {
             "stage": stage,
             "entities": Counter(_text(e.get("kind")) or "?" for e in entities),
@@ -1428,6 +1430,11 @@ def _read_views(document: Document, directory: Path, state: dict) -> None:
                 if e.get("extract") is False
             ),
             "claims": Counter(_text(c.get("property")) or "?" for c in claims),
+            # those of them the merge derived from the place records, which
+            # no answer of the model's gave (anomalies.derived_claims)
+            "derived_claims": derived_claims(coverage)
+            if stage == "extraction"
+            else 0,
             # the claims of unknown value (ADR-0040 §2.2), by property
             "unknown_values": Counter(
                 _text(c.get("property")) or "?"
@@ -1440,7 +1447,6 @@ def _read_views(document: Document, directory: Path, state: dict) -> None:
             else None,
             "subject_forms": _subject_forms(claims, entities),
         }
-        coverage = _json(directory / "extraction" / "coverage.json")
         if stage == "extraction" and isinstance(coverage, dict):
             fallback = coverage.get("fallback")
             views["coverage"] = {
@@ -3209,7 +3215,9 @@ def _aggregate_content(
             subject_forms.update(batch["subject_forms"])
             not_extracted += batch["not_extracted"]
             not_extracted_by_kind.update(batch["not_extracted_by_kind"])
-            if not batch["claims"].total():
+            # a batch whose claims the merge derived, all of them, from
+            # the place records holds none the model's answers gave
+            if batch["claims"].total() <= batch["derived_claims"]:
                 zero_claims[_kind(document.kind)] += 1
             if batch["claims"].get("name"):
                 untyped_names[_kind(document.kind)] += batch["claims"]["name"]
@@ -3228,7 +3236,7 @@ def _aggregate_content(
                 retried_extractions += bool(coverage["retried_chunks"])
             rejected += coverage["rejected_claims"]
             unread += coverage["unread_objects"]
-            given += batch["claims"].total()
+            given += max(0, batch["claims"].total() - batch["derived_claims"])
             with_rejects += bool(
                 coverage["rejected_claims"] or coverage["unread_objects"]
             )

@@ -2419,6 +2419,52 @@ class TestContent:
             "1, wrong_kind 1"
         ) in page
 
+    def test_claims_derived_from_place_records_are_not_the_models(
+        self, tmp_path
+    ):
+        """The registration card's extraction gave no claim, and the merge
+        derived one from the record of Wasserallee 59, which puts it in
+        Flörburg (yizkr.pipeline.place_links). The claim counts by its
+        property, but the card is still a zero-claim document and the
+        claim counts in no reject rate."""
+        path = record(tmp_path / "run")
+        directory = path / slugify(Path(FILES[CARD][0]).stem)
+        link = claim("e2", "part_of", "Flörburg, Wasserallee 59", CARD, "en")
+        link["value"] = {
+            "type": "item",
+            "value": {"kind": "local", "local_id": "e3"},
+        }
+        (directory / "batch.json").write_text(
+            json.dumps(
+                batch(
+                    CARD,
+                    [
+                        entity("e1", "Ida Sörne", "human", extract=False),
+                        entity("e2", "Wasserallee 59", "place"),
+                        entity("e3", "Flörburg", "place"),
+                    ],
+                    [link],
+                )
+            )
+        )
+        written = coverage(0, 1) | {
+            "place_links": {
+                "mentions_added": 1,
+                "claims_derived": 1,
+                "links_claimed": 0,
+                "links_restated": 0,
+                "links_left_out": 0,
+                "left_out_by_reason": {},
+            }
+        }
+        (directory / "extraction" / "coverage.json").write_text(
+            json.dumps(written)
+        )
+        content = build(path, now=NOW)["aggregate"]["content"]
+        assert content["claims"]["by_property"]["part_of"] == 1
+        assert content["zero_claims"]["by_kind"] == {"text": 1}
+        assert content["rejects"]["rate"] == round(3 / (3 + 8), 4)
+
     def test_mention_records_and_judgement_notes(self, made):
         """Each extraction's coverage counts summed (#420): the records
         given, the mentions recordless and the reasons records were set

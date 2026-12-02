@@ -55,7 +55,7 @@ from tests.unit.test_scratch import (  # noqa: F401
 )
 from yizkr import cli
 from yizkr.core.corpus import ExclusionConfigError, ExclusionList
-from yizkr.pipeline import estimate, llm, scratch, stage_planning
+from yizkr.pipeline import estimate, llm, preflight, scratch, stage_planning
 from yizkr.pipeline.chunking import parse_chunk_response, parse_chunk_unread
 from yizkr.pipeline.document_state import CHECKED_ROUTES, ProcessingUnavailable
 from yizkr.pipeline.estimate import FIRST_TURNS, Estimator, StageCalls
@@ -138,7 +138,7 @@ class Engine:
         return next(n for n in corpus.texts if corpus.sha1(n) == sha1)
 
     def complete(self, prompt, image_paths=()):
-        if prompt == scratch.PREFLIGHT_PROMPT and not image_paths:
+        if prompt == preflight.PREFLIGHT_PROMPT and not image_paths:
             # the run's preflight (#455), which the estimate never makes
             self.fakes.preflights.append((self.model, self.effort))
             return "ready"
@@ -2588,7 +2588,7 @@ class TestReport:
         """No login, and less free space than asked for: the run's
         preflight would refuse it, and the estimate counts it all the
         same, and says so."""
-        monkeypatch.setattr(scratch, "claude_logged_in", lambda: False)
+        monkeypatch.setattr(preflight, "claude_logged_in", lambda: False)
         counted = estimate_of(
             tmp_path, small(tmp_path), engine, min_free=1 << 62
         )

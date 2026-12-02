@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import importlib.util
 import json
 import os
@@ -11,8 +12,9 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import xml.etree.ElementTree as ET
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from pathlib import Path
 
 import pytest
@@ -431,6 +433,56 @@ def test_lane_lock_excludes_a_second_open_and_releases_after_failure(tmp_path):
         pass
 
 
+# Fake seconds a recovery waits for the lane's lock.
+LOCK_WAIT = 60.0
+
+
+class LockClock:
+    """The launcher's clock, which only its own sleeps advance. Once it
+    reaches `release`, the holder lets go of the lock, as an invocation
+    that exits does."""
+
+    def __init__(self, monkeypatch, holder: ExitStack, release=None):
+        self.now = 0.0
+        self.holder, self.release = holder, release
+        monkeypatch.setattr(lane.time, "monotonic", lambda: self.now)
+        monkeypatch.setattr(lane.time, "sleep", self.sleep)
+
+    def sleep(self, seconds):
+        assert self.now < 2 * LOCK_WAIT, "the wait outlived its bound"
+        self.now += seconds
+        if self.release is not None and self.now >= self.release:
+            self.holder.close()
+
+
+def test_a_lock_wait_gives_up_at_its_bound_without_taking_the_lock(
+    tmp_path, monkeypatch, capsys
+):
+    state = tmp_path / "lane"
+    with ExitStack() as holder:
+        holder.enter_context(lane.locked(state))
+        clock = LockClock(monkeypatch, holder)
+        with (
+            pytest.raises(lane.LaneError) as refused,
+            lane.locked(state, wait=LOCK_WAIT),
+        ):
+            pytest.fail("the lock was taken from its live holder")
+    assert LOCK_WAIT <= clock.now < LOCK_WAIT + 1
+    # The wait was announced once, and the refusal says what to run.
+    assert len(capsys.readouterr().out.splitlines()) == 1
+    assert "make integration-down" in str(refused.value)
+
+
+def test_a_lock_wait_ends_when_its_holder_lets_go(tmp_path, monkeypatch):
+    state = tmp_path / "lane"
+    with ExitStack() as holder:
+        holder.enter_context(lane.locked(state))
+        clock = LockClock(monkeypatch, holder, release=LOCK_WAIT / 3)
+        with lane.locked(state, wait=LOCK_WAIT):
+            taken = clock.now
+    assert LOCK_WAIT / 3 <= taken < LOCK_WAIT / 3 + 1
+
+
 def test_interrupted_command_reaps_its_process_and_stops_descendants(
     monkeypatch,
 ):
@@ -733,6 +785,8 @@ class Docker:
         elif "logs" in args:
             if group == self.log_failure:
                 raise subprocess.TimeoutExpired(args, 30)
+            if project in self.active:
+                output = f"fictional {group} service log\n"
         elif "stop" in args:
             for name in args:
                 if name in self.processes:
@@ -1261,6 +1315,39 @@ def test_leftover_group_volume_fails_lane_and_keeps_recovery_marker(
         assert docker.evidence()["teardown"] == "failed"
 
 
+def test_recovery_keeps_the_service_logs_a_run_captured(docker):
+    lane.execute("run", docker.state)
+    captured = {
+        name: (docker.state / name / "services.log").read_text()
+        for name in NAMES
+    }
+    assert all(captured.values())
+
+    # CI's recovery step runs after every lane, its stacks already gone.
+    lane.execute("down", docker.state)
+
+    for name in NAMES:
+        log = docker.state / name / "services.log"
+        assert log.read_text() == captured[name]
+    docker.assert_clean()
+
+
+@pytest.mark.parametrize(
+    "argv", [("run", "--wait-for-lock", "5"), ("down", "--hand-off")]
+)
+def test_only_recovery_waits_for_the_lock_and_only_a_run_hands_off(
+    docker, monkeypatch, argv
+):
+    monkeypatch.setattr(
+        sys, "argv", [str(SCRIPT), *argv, "--state", str(docker.state)]
+    )
+    with pytest.raises(SystemExit) as refused:
+        lane.main()
+    assert refused.value.code == 2
+    assert docker.up == docker.down == []
+    assert not docker.state.exists()
+
+
 def test_down_recovers_every_group_and_legacy_without_staging_sources(
     docker, monkeypatch
 ):
@@ -1427,3 +1514,588 @@ def test_each_mode_reports_its_own_groups_and_removes_the_others_stacks(
     assert all(g["status"] == "passed" for g in evidence["groups"].values())
     folders = {path.name for path in docker.state.iterdir() if path.is_dir()}
     assert folders == set(groups)
+
+
+# Process-level checks run the real hierarchy: CI's step scripts under
+# `bash -e`, make and the launcher, with a fake Docker CLI first on PATH.
+# On Linux, actions/runner signals only a cancelled step's own process:
+# SIGINT, then SIGTERM if it lives 7.5 s on, then SIGKILL if it lives 2.5 s
+# more, and it kills nothing else before the job ends.
+LANE_STEP = "Required real writer/query checks"
+RECOVERY_STEP = "Recover interrupted fictional stack"
+# The group stacks live at once when a default run's checks have started.
+LIVE = min(len(NAMES), lane.DEFAULT_STACKS)
+
+# The fake keeps its state in files under DOCKER_CONFIG, one of the few
+# variables the launcher passes to Docker: one per project whose stack is
+# up, one per checks container. It logs each call with its parent, the
+# launcher that made it, and writes to the events FIFO after each change,
+# so that the test can wait for a cue rather than for time. A check runs
+# until its container is stopped or removed, or fails once a fail-check
+# file appears; a removal waits while a hold-down file exists; neither
+# waits longer than LIMIT seconds.
+FAKE_DOCKER = """\
+import fcntl
+import json
+import os
+import sys
+import time
+
+control = os.environ["DOCKER_CONFIG"]
+args = sys.argv[1:]
+
+
+def path(*parts):
+    return os.path.join(control, *parts)
+
+
+def notify():
+    try:
+        events = os.open(path("events"), os.O_WRONLY | os.O_NONBLOCK)
+    except OSError:
+        return
+    try:
+        os.write(events, b".")
+    except OSError:
+        pass
+    finally:
+        os.close(events)
+
+
+# Held until this process is about to end, so the test can tell a survivor.
+alive = os.open(path("alive", str(os.getpid())), os.O_CREAT | os.O_WRONLY)
+fcntl.flock(alive, fcntl.LOCK_EX)
+
+
+def others_alive():
+    count = 0
+    for name in os.listdir(path("alive")):
+        if name != str(os.getpid()):
+            other = os.open(path("alive", name), os.O_WRONLY)
+            try:
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                count += 1
+            finally:
+                os.close(other)
+    return count
+
+
+def exists(*parts):
+    return os.path.exists(path(*parts))
+
+
+def write(text, *parts):
+    with open(path(*parts), "w") as stream:
+        stream.write(text)
+    notify()
+
+
+def running(project):
+    try:
+        with open(path("checks", project)) as stream:
+            return stream.read() == "running"
+    except FileNotFoundError:
+        return False
+
+
+# Whether this check takes the one failure fail-check asks for.
+def failed(project):
+    try:
+        os.unlink(path("fail-check"))
+    except FileNotFoundError:
+        return False
+    write("exited", "checks", project)
+    return True
+
+
+def until(condition):
+    deadline = time.monotonic() + LIMIT
+    while not condition():
+        if time.monotonic() > deadline:
+            sys.exit(98)
+        time.sleep(0.01)
+
+
+call = {"parent": os.getppid(), "args": args}
+if "compose" in args:
+    project = args[args.index("--project-name") + 1]
+    rest = args[args.index("--file") + 2 :]
+    verb = [arg for arg in rest if arg[0] != "-" and arg != "test"][0]
+    call.update(project=project, verb=verb)
+    if verb == "down":
+        call["others"] = others_alive()
+        call["removes"] = exists("up", project) or exists("checks", project)
+elif args[1] == "stop":
+    call.update(project=args[-1].removesuffix("-checks"), verb="stop")
+elif args[2:3] == ["ls"]:
+    filtered = args[args.index("--filter") + 1].rsplit("=", 1)[1]
+    call.update(project=filtered, verb="ls")
+else:
+    call.update(verb=args[1])
+with open(path("calls.jsonl"), "a") as log:
+    log.write(json.dumps(call) + "\\n")
+notify()
+
+code = 0
+verb, project = call["verb"], call.get("project")
+if verb == "info":
+    print(json.dumps({"ServerVersion": "fake", "NCPU": 4, "MemTotal": 1}))
+elif verb == "up":
+    write("", "up", project)
+elif verb == "exec":
+    print(json.dumps({
+        "protocol": "yizkr-mutation-guard-v1",
+        "request_drain": True,
+        "shutdown_drain": True,
+        "restart": True,
+        "stale_capability": True,
+        "invalid_state": True,
+        "database_drain": True,
+    }))
+elif verb == "run" and "-c" in args:
+    write("", "up", project)
+    print(json.dumps({
+        "runtime_snapshot_kind": "fictional-source-snapshot",
+        "runtime_snapshot_commit": "f" * 40,
+        "dirty_code_refused": True,
+    }))
+elif verb == "run":
+    print(f"fictional checks of {project} started", flush=True)
+    write("running", "checks", project)
+    until(lambda: not running(project) or failed(project))
+    code = 1
+elif verb == "stop":
+    if exists("checks", project):
+        write("stopped", "checks", project)
+elif verb == "logs":
+    if exists("up", project):
+        print(f"fictional service log of {project}")
+elif verb == "down":
+    if exists("hold-down"):
+        write(project, "held", str(os.getpid()))
+        until(lambda: not exists("hold-down"))
+    for kind in ("up", "checks"):
+        if exists(kind, project):
+            os.unlink(path(kind, project))
+elif verb == "ls":
+    up = exists("up", project)
+    count = {
+        "container": 3 * up + exists("checks", project),
+        "volume": up,
+        "network": up,
+    }[args[1]]
+    print("fictional-id\\n" * count, end="")
+elif verb == "cp":
+    code = 1
+elif verb != "build":
+    code = 97
+sys.stdout.flush()
+os.close(alive)
+notify()
+sys.exit(code)
+"""
+
+# Holds the lane's lock, as a live invocation would, until stdin closes.
+HOLD_LOCK = """\
+import fcntl
+import sys
+
+lock = open(sys.argv[1], "a+")
+fcntl.flock(lock, fcntl.LOCK_EX)
+print("held", flush=True)
+sys.stdin.read()
+"""
+
+
+def ci_step(name: str) -> str:
+    """The script of a step of CI's lane job."""
+    workflow = yaml.safe_load(
+        (SCRIPT.parents[1] / ".github/workflows/ci.yml").read_text()
+    )
+    steps = workflow["jobs"]["fictional-integration"]["steps"]
+    return next(step["run"] for step in steps if step.get("name") == name)
+
+
+class Launch:
+    """A started process and everything written to its output pipe."""
+
+    def __init__(self, process: subprocess.Popen, wake):
+        self.process = process
+        self.chunks = []
+        self.wake = wake
+        self.reader = threading.Thread(target=self.read, daemon=True)
+        self.reader.start()
+
+    def read(self):
+        for chunk in iter(lambda: self.process.stdout.read1(4096), b""):
+            self.chunks.append(chunk)
+            self.wake()
+        self.wake()
+
+    def text(self) -> str:
+        return b"".join(self.chunks).decode()
+
+    def closed(self) -> bool:
+        """Whether every process holding the pipe has exited: the launcher
+        and make inherit it, whatever kills the step's own process."""
+        self.reader.join(timeout=HANG_GUARD)
+        return not self.reader.is_alive()
+
+
+class Host:
+    """A checkout's lane on a fake Docker, and each process it started."""
+
+    def __init__(self, checkout: Path, root: Path):
+        self.checkout, self.root = checkout, root
+        self.state = root / "lane"
+        self.control = root / "docker"
+        for folder in ("alive", "up", "checks", "held"):
+            (self.control / folder).mkdir(parents=True)
+        os.mkfifo(self.control / "events")
+        self.events = os.open(
+            self.control / "events", os.O_RDONLY | os.O_NONBLOCK
+        )
+        self.waker = os.open(
+            self.control / "events", os.O_WRONLY | os.O_NONBLOCK
+        )
+        fake = put(
+            root,
+            "bin/docker",
+            f"#!{sys.executable} -IS\nLIMIT = {HANG_GUARD}\n{FAKE_DOCKER}",
+        )
+        fake.chmod(0o755)
+        for folder in ("home", "tmp"):
+            (root / folder).mkdir()
+        # Without GITHUB_STEP_SUMMARY, so that no timing report reaches the
+        # summary of a CI job running these tests.
+        self.env = {
+            "PATH": f"{fake.parent}{os.pathsep}{os.environ['PATH']}",
+            "HOME": str(root / "home"),
+            "TMPDIR": str(root / "tmp"),
+            "DOCKER_CONFIG": str(self.control),
+            "LANE_STATE": str(self.state),
+            "LANE_STACKS": "",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+        }
+        self.launched = []
+
+    def wake(self) -> None:
+        with suppress(OSError):
+            os.write(self.waker, b".")
+
+    def wait_for(self, condition):
+        """Look again at each fake call or output, until `condition` holds;
+        a cue that never comes fails after HANG_GUARD."""
+        while not (value := condition()):
+            readable, _, _ = select.select([self.events], [], [], HANG_GUARD)
+            assert readable, "the expected cue never came"
+            with suppress(BlockingIOError):
+                os.read(self.events, 1 << 16)
+        return value
+
+    def start(self, *argv: str) -> Launch:
+        launched = Launch(
+            subprocess.Popen(
+                argv,
+                cwd=self.checkout,
+                env=self.env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            ),
+            self.wake,
+        )
+        self.launched.append(launched)
+        return launched
+
+    def make(self, target: str, *args: str) -> Launch:
+        """`make -s`, so that the first output is the launcher's own."""
+        arguments = " ".join(("--state", str(self.state), *args))
+        return self.start("make", "-s", target, f"ARGS={arguments}")
+
+    def step(self, name: str) -> Launch:
+        """A CI step's script, run from a file as the runner runs it: bash
+        does not replace itself with a script file's last command."""
+        script = put(self.root, f"step-{len(self.launched)}.sh", ci_step(name))
+        return self.start("bash", "-e", str(script))
+
+    def calls(self) -> list[dict]:
+        log = self.control / "calls.jsonl"
+        if not log.exists():
+            return []
+        return [json.loads(line) for line in log.read_text().splitlines()]
+
+    def checks_running(self) -> int:
+        return sum(
+            path.read_text() == "running"
+            for path in (self.control / "checks").iterdir()
+        )
+
+    def held(self) -> str:
+        """The project whose removal hold-down holds, if any."""
+        return "".join(
+            path.read_text() for path in (self.control / "held").iterdir()
+        )
+
+    def projects_left(self) -> set[str]:
+        return {
+            path.name
+            for kind in ("up", "checks")
+            for path in (self.control / kind).iterdir()
+        }
+
+    def survivors(self, wait=False) -> list[int]:
+        """The fake CLIs alive; with `wait`, after each has ended on its
+        own, which it does within LIMIT."""
+        alive = []
+        for path in (self.control / "alive").iterdir():
+            with path.open("a") as stream:
+                try:
+                    fcntl.flock(
+                        stream, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB)
+                    )
+                except BlockingIOError:
+                    alive.append(int(path.name))
+        return alive
+
+    def evidence(self) -> dict:
+        return json.loads((self.state / "evidence.json").read_text())
+
+    def close(self) -> None:
+        for launched in self.launched:
+            with suppress(ProcessLookupError):
+                os.killpg(launched.process.pid, signal.SIGKILL)
+            launched.process.wait(timeout=HANG_GUARD)
+        for pid in self.survivors():
+            with suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+        for launched in self.launched:
+            launched.reader.join(timeout=HANG_GUARD)
+        os.close(self.waker)
+        os.close(self.events)
+
+
+def cancel_like_the_runner(host: Host, step: Launch) -> None:
+    """Signal the step's own process alone, as the runner does: SIGINT,
+    SIGTERM while it lives and SIGKILL while it still lives. The runner's
+    waits become cues: SIGTERM follows at once, since neither bash nor make
+    exits on a SIGINT its children never receive, and SIGKILL once the
+    launcher has recorded the signal, which make passes on at once."""
+
+    def heard() -> bool:
+        with suppress(OSError, ValueError):
+            return "signal" in host.evidence()
+        return False
+
+    entry = step.process
+    os.kill(entry.pid, signal.SIGINT)
+    if entry.poll() is None:
+        os.kill(entry.pid, signal.SIGTERM)
+        host.wait_for(lambda: entry.poll() is not None or heard())
+    if entry.poll() is None:
+        entry.kill()
+    entry.wait(timeout=HANG_GUARD)
+
+
+@pytest.fixture(scope="module")
+def lane_checkout(tmp_path_factory):
+    """A checkout holding the real Makefile and launcher, so that a run
+    stages a few fictional files and names projects of its own."""
+    repo = tmp_path_factory.mktemp("lane-checkout").resolve()
+    for name in ("Makefile", "scripts/fictional_integration.py"):
+        put(repo, name, (SCRIPT.parents[1] / name).read_text())
+    put(repo, "deploy/config/Uploads.php", "<?php // fixture uploads\n")
+    put(repo, "deploy/fictional-integration/compose.yml", "services: {}\n")
+    env = {
+        **os.environ,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+    }
+    for args in (
+        ["init", "--quiet"],
+        ["add", "."],
+        [
+            "-c",
+            "user.name=Fictional Integration",
+            "-c",
+            "user.email=fictional@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "--message=Fictional lane checkout",
+        ],
+    ):
+        subprocess.run(["git", *args], cwd=repo, env=env, check=True)
+    return repo
+
+
+@pytest.fixture
+def host(lane_checkout, tmp_path):
+    host = Host(lane_checkout, tmp_path)
+    try:
+        yield host
+    finally:
+        host.close()
+
+
+def checks_started(calls: list[dict]) -> int:
+    """The index of the first check's call."""
+    return next(
+        index
+        for index, call in enumerate(calls)
+        if call["verb"] == "run" and "pytest" in call["args"]
+    )
+
+
+def assert_removed(host: Host) -> dict:
+    """The lane's stacks are gone, nothing is left to do, and every call
+    reached the fake and named a project of this lane alone."""
+    evidence = host.evidence()
+    assert evidence["teardown"] == "passed"
+    assert not any(evidence["remaining_resources"].values())
+    assert "progress" not in evidence
+    assert not (host.state / "instance.json").exists()
+    assert host.projects_left() == set()
+    assert host.survivors() == []
+    calls = host.calls()
+    assert {call["verb"] for call in calls} >= {"down", "ls"}
+    for call in calls:
+        if "project" in call:
+            assert call["project"] == evidence["project"] or call[
+                "project"
+            ].startswith(f"{evidence['project']}-")
+    return evidence
+
+
+def test_a_cancelled_ci_lane_leaves_its_stacks_to_the_recovery_step(host):
+    lane_step = host.step(LANE_STEP)
+    host.wait_for(lambda: host.checks_running() == LIVE)
+
+    cancel_like_the_runner(host, lane_step)
+    # The always() step starts while the cancelled launcher may live on.
+    recovery = host.step(RECOVERY_STEP)
+
+    assert recovery.process.wait(timeout=HANG_GUARD) == 0, recovery.text()
+    assert lane_step.closed() and recovery.closed()
+    evidence = assert_removed(host)
+    assert evidence["signal"] == "SIGTERM"
+    assert evidence["status"] == "failed"
+    # The launcher reaped its CLIs and removed nothing once its checks had
+    # started: the recovery step removed the stacks, no other CLI alive.
+    calls = host.calls()
+    launcher = calls[checks_started(calls)]["parent"]
+    after = [
+        call
+        for call in calls[checks_started(calls) :]
+        if call["verb"] == "down"
+    ]
+    assert any(call["removes"] for call in after)
+    assert all(call["parent"] != launcher for call in after)
+    assert all(call["others"] == 0 for call in after)
+    # Each stopped group keeps its check log, and recovery added the
+    # service log the launcher never captured.
+    for call in calls:
+        if call["verb"] == "run" and "pytest" in call["args"]:
+            group = call["project"].removeprefix(f"{evidence['project']}-")
+            assert (host.state / group / "tests.log").read_text()
+            assert (host.state / group / "services.log").read_text()
+
+
+@pytest.mark.parametrize("stopped_by", ["SIGINT", "a failed check"])
+def test_a_run_finishes_its_own_teardown_whatever_signals_follow(
+    host, stopped_by
+):
+    run = host.make("test-integration")
+    host.wait_for(lambda: host.checks_running() == LIVE)
+    hold = host.control / "hold-down"
+    hold.touch()
+    if stopped_by == "SIGINT":
+        # Ctrl-C at a terminal reaches make and the launcher alike.
+        os.killpg(run.process.pid, signal.SIGINT)
+    else:
+        (host.control / "fail-check").touch()
+    held = host.wait_for(host.held)
+
+    # Before the slow removal began, the evidence recorded why and it.
+    evidence = host.evidence()
+    assert evidence["status"] == "failed"
+    assert evidence.get("signal", "a failed check") == stopped_by
+    assert held.removeprefix(f"{evidence['project']}-") in evidence["progress"]
+    # Signals now cannot cut the teardown short, nor can the death of make,
+    # which the runner would kill alone.
+    launcher = host.calls()[checks_started(host.calls())]["parent"]
+    os.killpg(run.process.pid, signal.SIGINT)
+    os.kill(launcher, signal.SIGTERM)
+    run.process.kill()
+    run.process.wait(timeout=HANG_GUARD)
+    calls = len(host.calls())
+    recovery = host.make(
+        "integration-down", "--wait-for-lock", str(HANG_GUARD)
+    )
+    # Recovery announces its wait and does nothing while the lock is held.
+    host.wait_for(recovery.text)
+    assert recovery.process.poll() is None
+    assert len(host.calls()) == calls
+    hold.unlink()
+
+    assert recovery.process.wait(timeout=HANG_GUARD) == 0, recovery.text()
+    assert run.closed() and recovery.closed()
+    evidence = assert_removed(host)
+    assert evidence.get("signal", "a failed check") == stopped_by
+    # The launcher removed its stacks itself, no other CLI alive, and left
+    # recovery nothing to remove.
+    downs = [call for call in host.calls() if call["verb"] == "down"]
+    assert any(c["removes"] for c in downs if c["parent"] == launcher)
+    assert not any(c["removes"] for c in downs if c["parent"] != launcher)
+    assert all(call["others"] == 0 for call in downs)
+
+
+def test_a_held_lock_refuses_a_run_at_once_and_ci_recovery_waits_for_it(host):
+    host.state.mkdir()
+    holder = subprocess.Popen(
+        [sys.executable, "-c", HOLD_LOCK, str(host.state / "lane.lock")],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout.readline()
+        # A run refuses at once rather than waiting for the holder.
+        run = host.make("test-integration")
+        assert run.process.wait(timeout=HANG_GUARD) != 0
+        assert "already running" in run.text()
+        # CI's recovery step waits, doing nothing, while the lock is held:
+        # make echoes its command, then the launcher announces its wait.
+        recovery = host.step(RECOVERY_STEP)
+        host.wait_for(lambda: len(recovery.text().splitlines()) > 1)
+        assert recovery.process.poll() is None
+        assert host.calls() == []
+    finally:
+        holder.stdin.close()
+        holder.wait(timeout=HANG_GUARD)
+
+    assert recovery.process.wait(timeout=HANG_GUARD) == 0, recovery.text()
+    assert recovery.closed()
+    assert any(call["verb"] == "down" for call in host.calls())
+
+
+def test_recovery_after_a_hard_kill_removes_every_stack(host):
+    run = host.make("test-integration")
+    host.wait_for(lambda: host.checks_running() == LIVE)
+
+    # make and the launcher die at once; each CLI has a session of its own.
+    os.killpg(run.process.pid, signal.SIGKILL)
+    run.process.wait(timeout=HANG_GUARD)
+    assert run.closed()
+    assert host.checks_running() == LIVE
+    recovery = host.make("integration-down")
+
+    assert recovery.process.wait(timeout=HANG_GUARD) == 0, recovery.text()
+    assert recovery.closed()
+    # The orphaned check CLIs end once recovery removes their containers.
+    host.survivors(wait=True)
+    assert assert_removed(host)["status"] == "failed"

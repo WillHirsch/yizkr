@@ -759,6 +759,19 @@ def rejects_on_failure(config: AnomalyConfig, reason: Any) -> Finding | None:
     )
 
 
+def derived_claims(coverage: Any) -> int:
+    """How many of an extraction's claims its merge derived from the place
+    records rather than took from the model's answers (the coverage side
+    output's `place_links.claims_derived`; 0 for a coverage that gives
+    none, as the line-range tier's and one written before the count)."""
+    if not isinstance(coverage, Mapping):
+        return 0
+    links = coverage.get("place_links")
+    if not isinstance(links, Mapping):
+        return 0
+    return _count(links.get("claims_derived"))
+
+
 def batch_findings(
     config: AnomalyConfig,
     *,
@@ -769,19 +782,24 @@ def batch_findings(
     letters: int | None,
     coverage: Any,
 ) -> list[Finding]:
-    """Findings on one extraction's batch: no entities or no claims from a
-    transcription of `letters` letters and digits, a fallback tier, the
-    share of the claims it was given that were rejected or unread and the
-    share of the claims checked whose excerpt the transcription does not
-    hold (both from its coverage side output), and the share of its
-    excerpts tagged with another language than its transcription's
-    `language`."""
+    """Findings on one extraction's batch of `claims` claims: no entities,
+    or no claims from the model's answers, from a transcription of
+    `letters` letters and digits, a fallback tier, the share of the claims
+    the model's answers gave that were rejected or unread and the share of
+    the claims checked whose excerpt the transcription does not hold (both
+    from its coverage side output), and the share of its excerpts tagged
+    with another language than its transcription's `language`. The claims
+    the merge derived from the place records (derived_claims) count in
+    neither the zero check nor the rejects' share, so that no derived row
+    hides an extraction whose answers gave no claim or lost most of
+    theirs."""
     checks = config.checks
     found: list[Finding] = []
+    derived = derived_claims(coverage)
     if letters is not None:
         for name, settings, count in (
             ("zero-entities", checks.zero_entities, entities),
-            ("zero-claims", checks.zero_claims, claims),
+            ("zero-claims", checks.zero_claims, max(0, claims - derived)),
         ):
             if (
                 settings.enabled
@@ -804,7 +822,7 @@ def batch_findings(
             "schema-rejects",
             checks.schema_rejects,
             unusable,
-            _count(coverage.get("claims")) + unusable,
+            max(0, _count(coverage.get("claims")) - derived) + unusable,
         )
         if rejected is not None:
             found.append(rejected)

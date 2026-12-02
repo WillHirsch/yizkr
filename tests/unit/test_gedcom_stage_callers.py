@@ -14,7 +14,7 @@ from tests.unit.test_run_provenance import fixed_capture  # noqa: F401
 from yizkr import cli
 from yizkr.claims import ArtifactRef, ClaimBatch
 from yizkr.core.corpus import ExclusionList
-from yizkr.pipeline import gedcom_stages, llm, scratch, stage_planning
+from yizkr.pipeline import gedcom_stages, llm, preflight, stage_planning
 from yizkr.pipeline.document_state import BATCHED, FAILED
 from yizkr.pipeline.estimate import Estimator, StageCalls
 from yizkr.pipeline.scratch import ScratchDriver
@@ -38,7 +38,7 @@ def no_model_infrastructure(monkeypatch):
 
     for name in ("make_client", "read_cache", "cache_holder"):
         monkeypatch.setattr(llm, name, refuse)
-    monkeypatch.setattr(scratch, "claude_logged_in", refuse)
+    monkeypatch.setattr(preflight, "claude_logged_in", refuse)
     monkeypatch.setattr(llm.ClaudeCodeClient, "available", refuse)
     for name in (
         "_llm",

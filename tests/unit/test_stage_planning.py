@@ -395,6 +395,13 @@ def fingerprint(package, **configuration):
         "pipeline/evidence_pages.py",
         "core/file_writes.py",
         "core/cancellation.py",
+        # the merge's derivation of the links place records state
+        "pipeline/place_links.py",
+        "pipeline/clustering.py",
+        "pipeline/review_mentions.py",
+        "core/review_records.py",
+        "pipeline/fingerprints.py",
+        "pipeline/claim_review.py",
     ],
 )
 def test_changed_prompt_schema_and_transitive_code_require_reprocessing(

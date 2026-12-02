@@ -52,7 +52,7 @@ a text's length only approaches, so a dense document can take more. Not
 counted at all: a call asked again after an engine error, or after a
 chunk answer cut off (up to 2 a chunk), the preflight's one trivial call
 per distinct (model, effort) pair of the roles within the invocation's
-`--until` range (scratch.PREFLIGHT_PROMPT), which every invocation whose
+`--until` range (preflight.PREFLIGHT_PROMPT), which every invocation whose
 range holds a stage that may call the engine makes, a resume that reuses
 every view included, unless the installed claude CLI is not the run's;
 and the waits for the subscription, which are no calls. Nor is a slice
@@ -677,9 +677,16 @@ class Estimator(ScratchDriver):
         if self.exclusions is None:
             raise ExclusionConfigError(MISSING_LIST)
         found = self.documents()
-        self._plan_documents(found)
-        problems = self._model_problems() + self._pacing_problems()
-        problems += self._anomaly_problems()
+        preflight = self.preflight
+        preflight.plan(found)
+        self.slide_vision.validate(found, self.log)
+        # refused as the run refuses them; the engine's and the disk's
+        # problems are reported
+        problems = [
+            *preflight.model_problems(),
+            *preflight.pacing_problems(),
+            *preflight.anomaly_problems(),
+        ]
         if problems:
             raise PreflightFailed(problems)
         self._recorded = self.rundir.manifest()
@@ -689,14 +696,16 @@ class Estimator(ScratchDriver):
             cache=Path(self.cache_dir),
             holders=_holders(
                 self.state_dir.parent,
-                Path(self.cache_dir) if self._preflight_roles() else None,
+                Path(self.cache_dir) if preflight.roles() else None,
             ),
-            preflight=self._engine_problems() + self._disk_problems(),
+            preflight=preflight.engine_problems() + preflight.disk_problems(),
         )
         if not found:
             return estimate
         docs = [doc for doc in found if doc.unreadable is None]
-        self._preflight_documents(docs)
+        problems = preflight.document_problems(docs)
+        if problems:
+            raise PreflightFailed(problems)
         taken, duplicates = self._canonical(docs)
         fields = self._fields(docs, self._canaries(taken))
         past = self._past_barrier_only(fields, taken)
@@ -710,7 +719,7 @@ class Estimator(ScratchDriver):
             conflicts = settings_conflicts(self._recorded, fields)
             if conflicts:
                 raise RunSettingsConflict(self.state_dir, conflicts)
-        problems = self._cache_problems(past)
+        problems = preflight.cache_problems(past)
         if problems:
             raise PreflightFailed(problems)
         estimate.past_barrier_only = past
@@ -787,7 +796,7 @@ class Estimator(ScratchDriver):
         nothing stale starts none. The cache is read from here on, as the
         run opens it here; a cache folder the cache refuses was refused
         already, as the run's preflight refuses it
-        (ScratchDriver._cache_problems). Called before a stage's own
+        (Preflight.cache_problems). Called before a stage's own
         code, whose failures are the stage's."""
         if role in self._keyed:
             return

@@ -14,9 +14,8 @@ import json
 import pytest
 
 from tests.fixtures.semantic_acceptance import (
-    homonym_batches,
     review_source,
-    source_case,
+    ursula_source,
 )
 from yizkr.claims import (
     ArtifactRef,
@@ -56,7 +55,7 @@ from yizkr.pipeline.review_stages import (
     ReviewSource,
     prepare_review,
 )
-from yizkr.pipeline.transcribe import TranscribedPage, Transcription
+from yizkr.pipeline.transcribe import Transcription
 
 BIRTH = "birth-extract-1938"
 NATURALISATION = "naturalisation-1952"
@@ -142,40 +141,6 @@ def copy_of(source, note):
         }
     )
     return ReviewSource(artifact.sha1, batch, reading)
-
-
-def ursula(key):
-    """The daughter in the family tree, or the widow in the directory:
-    two Ursula Löbigs, each on the line of her source that names her."""
-    daughter, widow = homonym_batches()
-    case = source_case(key)
-    batch, line, alias = (
-        (daughter, 3, "Ursula")
-        if key == "family-tree-1984"
-        else (widow, 2, "Löbig, Ursula")
-    )
-    (entity,) = batch.entities
-    entity.mention_lines = [line]
-    entity.aliases = [alias]
-    reading = Transcription(
-        artifact=ArtifactRef(sha1=case.sha1),
-        text=case.text,
-        language=case.language,
-        engine="authored-fictional-text",
-        pages=[
-            TranscribedPage(
-                page=1,
-                start=0,
-                end=len(case.text),
-                status="transcribed",
-                provenance={
-                    "method": "text-layer",
-                    "engine": "authored-fictional-text",
-                },
-            )
-        ],
-    )
-    return ReviewSource(case.sha1, batch, reading)
 
 
 def map_of(*sources):
@@ -311,7 +276,10 @@ def test_an_assigned_member_gives_its_entity_to_the_others(tmp_path):
 
 
 def test_the_two_ursula_loebigs_stay_apart(tmp_path):
-    daughter, widow = ursula("family-tree-1984"), ursula("directory-1912")
+    daughter, widow = (
+        ursula_source("family-tree-1984"),
+        ursula_source("directory-1912"),
+    )
     data = map_of(daughter, widow)
     with ReviewStore(tmp_path / "review.sqlite") as store:
         registry = Assignments({mention_id(store, daughter): "d" * 32})
@@ -336,7 +304,7 @@ def test_the_two_ursula_loebigs_stay_apart(tmp_path):
 def test_a_cluster_assigned_to_two_entities_proposes_nothing(tmp_path):
     birth, naturalisation = gustav(BIRTH), gustav(NATURALISATION)
     third = copy_of(birth, "Fictional certified copy.")
-    daughter = ursula("family-tree-1984")
+    daughter = ursula_source("family-tree-1984")
     sources = (birth, naturalisation, third, daughter)
     data = map_of(*sources)
     with ReviewStore(tmp_path / "review.sqlite") as store:

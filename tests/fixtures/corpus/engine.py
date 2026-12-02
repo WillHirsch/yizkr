@@ -52,7 +52,7 @@ from tests.fixtures.corpus.verdicts import BY_PAIR, Mention, Verdict
 from tests.fixtures.records import record_answer
 
 from yizkr.pipeline.llm import ClaudeCodeClient
-from yizkr.pipeline.scratch import PREFLIGHT_PROMPT
+from yizkr.pipeline.preflight import PREFLIGHT_PROMPT
 from yizkr.pipeline.transcription_record import document_classes
 
 CLI = "9.9.9"
@@ -171,13 +171,21 @@ class RecordedEngine:
 
     @staticmethod
     def _critiqued(prompt: str) -> Recorded:
-        """The document whose batch a critique prompt lists: the one whose
-        manifest has exactly the listed entities."""
+        """The document whose batch a critique prompt lists: the one
+        recorded document whose manifest's entities are all listed. The
+        batch may list more, the container mentions extraction adds from
+        the places' records (yizkr.pipeline.place_links)."""
         listed = set(_ENTITY_ROW.findall(prompt))
-        for recorded in RECORDED.values():
-            if listed == {(e.id, e.label) for e in recorded.entities}:
-                return recorded
-        raise NoAnswer("the critique lists no recorded document's entities")
+        found = [
+            recorded
+            for recorded in RECORDED.values()
+            if {(e.id, e.label) for e in recorded.entities} <= listed
+        ]
+        if len(found) != 1:
+            raise NoAnswer(
+                "the critique lists no one recorded document's entities"
+            )
+        return found[0]
 
     # -- answers -----------------------------------------------------------
 

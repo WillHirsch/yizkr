@@ -4,6 +4,7 @@ import threading
 
 import pytest
 
+from tests.fixtures.document_processing import HostlessPreflight, preflight_as
 from tests.fixtures.records import record_answer
 from tests.unit.test_pdf_exclusions import EXTRACT
 from tests.unit.test_registrar import PORTRAIT, RESCAN
@@ -27,7 +28,7 @@ def sources(tmp_path, *, text=False):
     return folder
 
 
-def scratch(tmp_path, monkeypatch, *, text=False):
+def scratch(tmp_path, *, text=False):
     driver = ScratchDriver(
         sources(tmp_path, text=text),
         tmp_path / "run",
@@ -38,8 +39,7 @@ def scratch(tmp_path, monkeypatch, *, text=False):
         poll=0.01,
         log=lambda *_args, **_kwargs: None,
     )
-    monkeypatch.setattr(driver, "_preflight_host", lambda: None)
-    monkeypatch.setattr(driver, "_preflight_models", lambda _past: None)
+    driver.preflight = preflight_as(HostlessPreflight, driver.preflight)
     return driver
 
 
@@ -47,7 +47,7 @@ def scratch(tmp_path, monkeypatch, *, text=False):
 def test_abort_reaches_active_reading_and_resume_keeps_completed_views(
     tmp_path, monkeypatch, scope
 ):
-    driver = scratch(tmp_path, monkeypatch, text=scope != "run")
+    driver = scratch(tmp_path, text=scope != "run")
     calls = []
     abort = True
 
@@ -97,7 +97,7 @@ def test_abort_reaches_active_reading_and_resume_keeps_completed_views(
 
 
 def test_cancelled_reading_cannot_publish_a_late_result(tmp_path, monkeypatch):
-    driver = scratch(tmp_path, monkeypatch)
+    driver = scratch(tmp_path)
 
     class Reader:
         model_identifier = "fictional-reader"
@@ -127,7 +127,7 @@ def test_cancelled_reading_cannot_publish_a_late_result(tmp_path, monkeypatch):
 def test_uncooperative_worker_timeout_ends_invocation_without_further_dispatch(
     tmp_path, monkeypatch
 ):
-    driver = scratch(tmp_path, monkeypatch)
+    driver = scratch(tmp_path)
     dispatched = []
 
     def timeout(doc, stage):
@@ -147,7 +147,7 @@ def test_uncooperative_worker_timeout_ends_invocation_without_further_dispatch(
 def test_pause_does_not_cancel_active_call_or_poison_resumed_work(
     tmp_path, monkeypatch
 ):
-    driver = scratch(tmp_path, monkeypatch)
+    driver = scratch(tmp_path)
     calls = []
     observed_pause = threading.Event()
     original_control = RunDir.control
@@ -186,12 +186,12 @@ def test_pause_does_not_cancel_active_call_or_poison_resumed_work(
     )
 
 
-def test_scoped_cancellation_cannot_return_as_complete(tmp_path, monkeypatch):
+def test_scoped_cancellation_cannot_return_as_complete(tmp_path):
     from types import SimpleNamespace
 
     from yizkr.core.cancellation import RunCancelled
 
-    driver = scratch(tmp_path, monkeypatch)
+    driver = scratch(tmp_path)
     doc = driver.documents()[0]
 
     def compute():

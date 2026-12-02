@@ -106,9 +106,10 @@ engine; it reads no run state, so a resume makes them though it reuses
 every view, and an invocation past the barrier only, whose corpus stages
 call no engine, makes none. On a claude CLI other than the run recorded
 it checks no model and refuses nothing: the run's own client refuses the
-CLI when a stage starts the engine. One driver at a time uses a runs
-directory (hold), and a run is invoked only from the runs directory it
-is in.
+CLI when a stage starts the engine. The checks and the calls are a
+component of their own (yizkr.pipeline.preflight), which the call
+estimate composes too. One driver at a time uses a runs directory (hold),
+and a run is invoked only from the runs directory it is in.
 
 Run directories hold transcriptions, claims and the cache's raw model
 output: they are local-only data, kept under var/ (docs/AGENT_PROTOCOL.md
@@ -124,7 +125,6 @@ import functools
 import json
 import os
 import re
-import shutil
 import socket
 import stat
 import subprocess
@@ -198,9 +198,9 @@ from yizkr.pipeline.document_state import (
     set_aside_reason,
     validate_source_owners,
 )
+from yizkr.pipeline.preflight import Preflight
 from yizkr.pipeline.run_resources import (
     BORROWED,
-    MODEL_VARIABLE,
     RoleSettings,
     RunResources,
 )
@@ -219,7 +219,6 @@ from yizkr.pipeline.rundir import (
     SET_ASIDE,
     ControlState,
     DispatchStopped,
-    ModelAliasRefused,
     RunDir,
     RunSettingsConflict,
     ScratchRefused,
@@ -239,7 +238,6 @@ from yizkr.pipeline.stage_planning import (
     PHASES,
     STAGE_ROLES,
     batch_stage,
-    stages_for,
 )
 from yizkr.pipeline.stages import (
     content_hash,
@@ -277,9 +275,6 @@ _COMPLETED = frozenset({DONE, NEEDS_ATTENTION})
 REPORT_COMMAND = "yizkr stages state"
 # how often the driver reads the control file while nothing can go on
 POLL_SECONDS = 5.0
-# what the preflight asks each model the run's roles name: a call that
-# reads no file and needs no thought, so that it costs next to nothing
-PREFLIGHT_PROMPT = "Reply with the single word: ready"
 # the free space a run needs on the filesystems of its run directory and
 # of the LLM cache
 MIN_FREE_BYTES = 2 * 1024**3
@@ -435,8 +430,9 @@ KEPT_STATE: Callable[[Path | None], bool] | None = _instance_is_kept
 
 class PreflightFailed(ScratchRefused):
     """The host or the configuration cannot serve a scratch run: every
-    problem the preflight found, before anything was written or any
-    document dispatched."""
+    problem the preflight's checks (yizkr.pipeline.preflight) found that
+    the driver, or the call estimate, refuses, before anything was written
+    or any document dispatched."""
 
     def __init__(self, problems: Sequence[str]) -> None:
         self.problems = list(problems)
@@ -448,61 +444,6 @@ class PreflightFailed(ScratchRefused):
 
 class ScratchRunInUse(ScratchRefused):
     """Another driver uses the runs directory: one scratch run at a time."""
-
-
-# -- the host -----------------------------------------------------------------
-
-
-def claude_logged_in() -> bool:
-    """Whether the claude CLI has a login to run on, as far as can be told
-    without running it: a subscription token in the environment
-    (CLAUDE_CODE_OAUTH_TOKEN), the credentials file in the CLI's config
-    directory, or an account in its global config. Nothing is read from
-    them but whether they are there."""
-    from yizkr.pipeline.llm import (
-        claude_config_dir,
-        claude_global_config_path,
-        claude_projects_dir,
-    )
-
-    if os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
-        return True
-    config_dir = claude_config_dir()
-    # the projects folder is in the config directory, ~/.claude by default
-    home = claude_projects_dir(config_dir).parent
-    if (home / ".credentials.json").is_file():
-        return True
-    try:
-        config = json.loads(
-            claude_global_config_path(config_dir).read_text(
-                encoding="utf-8-sig"
-            )
-        )
-    except (OSError, ValueError, RecursionError):
-        return False
-    return isinstance(config, dict) and bool(config.get("oauthAccount"))
-
-
-def stack_unreachable(env_file: Path | None) -> str | None:
-    """Why the wiki cannot be reached with the connection settings, or
-    None when its API answers."""
-    from yizkr.core.config import Config
-    from yizkr.core.wiki import WikiClient
-
-    try:
-        client = WikiClient(Config.load(env_file, require_admin=False))
-        client.api_get({"action": "query", "meta": "siteinfo"})
-    except (Exception, SystemExit) as exc:
-        return _why(exc)
-    return None
-
-
-def _free_bytes(path: Path) -> int:
-    """Free space on the filesystem that holds `path`, or would."""
-    probe = Path(os.path.abspath(path))
-    while not probe.exists() and probe != probe.parent:
-        probe = probe.parent
-    return shutil.disk_usage(probe).free
 
 
 # -- the runs directory -------------------------------------------------------
@@ -859,7 +800,8 @@ class ScratchDriver:
     pacing or cache and makes no call, a stage whose role has no client lent
     fails, and the run records its engine as BORROWED, with no model of its
     own; without a `cache_dir`, their calls go through no cache. `min_free`
-    is the free space, in bytes, the preflight asks for. `clock`, `sleep` and
+    is the free space, in bytes, the preflight asks for. The preflight is
+    `preflight` (yizkr.pipeline.preflight.Preflight). `clock`, `sleep` and
     `poll` serve the waits (for a resume, and for the subscription).
     `slide_vision` selects the slides of a deck to read by vision
     (slide_vision.SlideVision), and `slide_workspace` is where they are
@@ -1012,11 +954,25 @@ class ScratchDriver:
                 f"{', '.join(self.stage_names())}"
             )
         self.until = until
-        # None keeps helpers usable before discovery; each invocation binds
-        # preflight to the kinds actually present before checking the host.
-        self._planned_kinds: set[str] | None = None
-        self.kept_state = KEPT_STATE if kept_state is None else kept_state
-        self.min_free = min_free
+        # the preflight's checks and its trivial calls. They ask for the
+        # role settings, the stage range, the cache folder, the run
+        # directory and the log at each check, as the driver then holds
+        # them: role_settings is rebuilt from the options at each read, and
+        # run() opens the run directory anew for each invocation. Each
+        # invocation plans them for the kinds of the documents it finds
+        # before it checks the host
+        self.preflight = Preflight(
+            role_settings=lambda: self.role_settings,
+            within=lambda stage: self._within(stage),
+            corpus_in_range=lambda: self._corpus_in_range(),
+            engine=self.llm,
+            cache_dir=lambda: self.cache_dir,
+            rundir=lambda: self.rundir,
+            min_free=min_free,
+            env_file=self.env_file,
+            kept_state=KEPT_STATE if kept_state is None else kept_state,
+            log=lambda *args, **kwargs: self.log(*args, **kwargs),
+        )
         self._clock = clock or (lambda: datetime.now(UTC))
         self._sleep = sleep or time.sleep
         self.poll = poll
@@ -1078,346 +1034,6 @@ class ScratchDriver:
             stage for stage in self.corpus_stages if self._within(stage.name)
         ]
 
-    # -- preflight --------------------------------------------------------
-
-    def _plan_documents(self, docs: Sequence[DocumentRun]) -> None:
-        self._planned_kinds = {
-            doc.kind for doc in docs if doc.unreadable is None
-        }
-        self.slide_vision.validate(docs, self.log)
-
-    def _preflight_roles(self, past: bool = False) -> tuple[str, ...]:
-        """Model roles in the declared document and corpus stages in range:
-        none when the engines are borrowed, since the run makes none."""
-        if self.borrowed_engines is not None:
-            return ()
-        kinds = (
-            DOCUMENT_STAGES
-            if self._planned_kinds is None
-            else self._planned_kinds
-        )
-        roles = {
-            stage.role
-            for kind in kinds
-            for stage in stages_for(kind)
-            if not past
-            and stage.process != "deterministic"
-            and self._within(stage.name)
-        }
-        if any(stage.calls_engine for stage in self._corpus_in_range()):
-            roles.update(MODEL_ROLES)
-        return tuple(role for role in MODEL_ROLES if role in roles)
-
-    def _pacing(self) -> dict[str, float] | None:
-        """The engine's pacing (docs/LLM_CACHE.md, Subscription limits):
-        the share of each usage window left to development sessions and
-        the longest a call waits for the subscription. ValueError for a
-        setting the engine would refuse."""
-        if not self._preflight_roles() or self.llm != "claude-code":
-            return None
-        from yizkr.pipeline.llm import _max_wait_setting, _reserve_setting
-
-        return {
-            "reserve": _reserve_setting(None),
-            "max_wait": _max_wait_setting(None),
-        }
-
-    def _engine_problems(self) -> list[str]:
-        if not self._preflight_roles():
-            return []
-        if self.llm == "claude-code":
-            from yizkr.pipeline.llm import ClaudeCodeClient
-
-            if not ClaudeCodeClient.available():
-                return [
-                    "the claude CLI is not installed or not on PATH: install "
-                    "it, and log in once"
-                ]
-            if not claude_logged_in():
-                return [
-                    "the claude CLI has no login: run `claude` once and log "
-                    "in (a Claude Pro or Max subscription), or set "
-                    "CLAUDE_CODE_OAUTH_TOKEN"
-                ]
-        elif self.llm == "anthropic" and not os.environ.get(
-            "ANTHROPIC_API_KEY"
-        ):
-            return ["the anthropic engine needs ANTHROPIC_API_KEY set"]
-        return []
-
-    def _disk_problems(self) -> list[str]:
-        problems = []
-        gib = 1024**3
-        paths = [("the run directory", self.state_dir)]
-        if self._preflight_roles():
-            paths.append(("the LLM cache", self.cache_dir))
-        for what, path in paths:
-            free = _free_bytes(path)
-            if free < self.min_free:
-                problems.append(
-                    f"{what} ({path}) has {free / gib:.1f} GiB free, less "
-                    f"than the {self.min_free / gib:.1f} GiB a run asks for"
-                )
-        return problems
-
-    def _kept_problem(self) -> str | None:
-        """Why no stage may touch the wiki, as far as the kept-state
-        marker goes, or None."""
-        if self.kept_state is None:
-            return (
-                "nothing can tell whether the instance carries the "
-                "kept-state marker, so no stage may touch the wiki"
-            )
-        try:
-            kept = self.kept_state(self.env_file)
-        except Exception as exc:
-            return (
-                f"whether the instance carries the kept-state marker "
-                f"cannot be told ({_why(exc)})"
-            )
-        if kept:
-            return (
-                "the instance carries the kept-state marker, and a scratch "
-                "run never touches a kept instance"
-            )
-        return None
-
-    def _wiki_problems(self) -> list[str]:
-        touching = [
-            stage.name
-            for stage in self._corpus_in_range()
-            if stage.touches_wiki
-        ]
-        if not touching:
-            return []
-        problems = []
-        unreachable = stack_unreachable(self.env_file)
-        if unreachable is not None:
-            problems.append(
-                f"the stack cannot be reached ({unreachable}), and "
-                f"{', '.join(touching)} touch the wiki"
-            )
-        kept = self._kept_problem()
-        if kept is not None:
-            problems.append(f"{kept} ({', '.join(touching)} would)")
-        return problems
-
-    def _model_problems(self) -> list[str]:
-        """What is wrong with the models the roles run: a model named by
-        an alias, or a role that names none. The LLM cache's keys name
-        each role's model, so every one must be a full model id."""
-        roles = self._preflight_roles()
-        settings = self.role_settings
-        problems = []
-        try:
-            settings.refuse_model_aliases(roles)
-        except ModelAliasRefused as exc:
-            problems.append(str(exc))
-        unnamed = [
-            role for role in roles if not settings.configured_model(role)[0]
-        ]
-        if unnamed:
-            problems.append(
-                f"no model is configured for {', '.join(unnamed)}: set "
-                f"${MODEL_VARIABLE} to a full model id, such as "
-                "claude-opus-5-5. The engine's own default is not keyed, so "
-                "the LLM cache could not tell its answers from another "
-                "model's"
-            )
-        return problems
-
-    def _pacing_problems(self) -> list[str]:
-        """What is wrong with the engine's pacing settings: a value the
-        engine would refuse as its client starts."""
-        try:
-            self._pacing()
-        except ValueError as exc:
-            return [str(exc)]
-        return []
-
-    def _anomaly_problems(self) -> list[str]:
-        """What is wrong with the anomaly thresholds the run's checks
-        would load (anomalies.load_config: anomalies.yaml, with the file
-        `$YIZKR_ANOMALIES` names over it): a file that cannot be read, a
-        key the defaults do not have, or a value out of range."""
-        from yizkr.pipeline import anomalies
-
-        try:
-            anomalies.load_config()
-        except anomalies.AnomalyConfigError as exc:
-            return [str(exc)]
-        return []
-
-    def _cache_problems(self, past: bool) -> list[str]:
-        """Why the LLM cache's folder cannot hold the cache, as opening it
-        would refuse it, found without making or changing anything
-        (llm.read_cache, which refuses it as a pause, CacheRefused): for
-        an invocation whose range calls the engine (_preflight_pairs).
-        One past the barrier only, whose corpus stages call no engine,
-        never opens the cache, and nothing is refused for it."""
-        from yizkr.pipeline import llm
-
-        if not self._preflight_pairs(past):
-            return []
-        try:
-            llm.read_cache(self.cache_dir)
-        except llm.PassPaused as exc:
-            return [str(exc)]
-        return []
-
-    def _preflight_host(self) -> None:
-        """Check host resources the discovered stage plans need, including
-        the engine and cache only when a stage can use them. Also check
-        anomaly settings, run disk space and any required wiki boundary.
-        PreflightFailed lists every problem."""
-        problems = self._model_problems() + self._pacing_problems()
-        problems += self._anomaly_problems()
-        problems += self._engine_problems()
-        problems += self._disk_problems()
-        problems += self._wiki_problems()
-        if problems:
-            raise PreflightFailed(problems)
-
-    def _preflight_pairs(self, past: bool) -> list[tuple[str, str | None]]:
-        """(role, effort) for each distinct (model, effort) pair the roles
-        of this invocation's range run, in MODEL_ROLES order, each the
-        first role that runs it: the roles of the per-document stages
-        within `--until`, none for an invocation past the barrier only,
-        and every role when a corpus stage within the range may call the
-        engine (CorpusStage.calls_engine), since none says which. It reads
-        no run state: a stage whose view the invocation will reuse counts
-        all the same."""
-        roles = self._preflight_roles(past)
-        settings = self.role_settings
-        pairs: dict[tuple[str | None, str | None], str] = {}
-        for role in MODEL_ROLES:
-            if role in roles:
-                effort, _model = settings.engine_settings(role)
-                model = settings.configured_model(role)[0]
-                pairs.setdefault((model, effort), role)
-        return [(role, effort) for (_m, effort), role in pairs.items()]
-
-    def _preflight_models(self, past: bool) -> None:
-        """One trivial call (PREFLIGHT_PROMPT) per distinct (model, effort)
-        pair the roles this invocation calls run (_preflight_pairs), through
-        a client the engine makes as the run's for the first role that runs
-        the pair (its engine, model and effort), and never through the LLM
-        cache, whose answer would be no call. When the claude CLI installed
-        is not the one the run recorded, no pair is called and nothing
-        refused: the run's own client refuses the CLI as another setting
-        when a stage starts the engine (rundir.record_engine), and a resume
-        with nothing left for the engine goes on. So does a client that
-        cannot start for a pause the process has latched (llm.PassPaused
-        other than a subscription limit, such as a CLI updated while the
-        driver waited): no pair is called, and the run's own client start
-        meets the pause again within the invocation, which records it.
-        PreflightFailed names each pair whose call fails with an error that
-        is not a subscription limit or an overload, with the engine's
-        reason, a model the CLI does not support (llm.ModelUnsupported)
-        among them; the pause that refusal latches holds every later call of
-        the process, so the pairs after it are named as not tried. The
-        claude-code engine waits out a limit or an overload, or pauses the
-        pass on it (UsageLimitReached), as for any call; an API error with a
-        limit's status (429, 529), which the anthropic engine raises once
-        its own retries are spent, refuses the run with a request to try
-        again. Any other pause stops the run as it would a document's
-        call."""
-        from yizkr.pipeline.llm import (
-            LIMIT_STATUSES,
-            ModelUnsupported,
-            PassPaused,
-            UsageLimitReached,
-            make_client,
-        )
-
-        pinned = (self.rundir.manifest().get("engine") or {}).get(
-            "cli_version"
-        )
-        problems: list[str] = []
-        settings = self.role_settings
-        pairs = self._preflight_pairs(past)
-        for index, (role, effort) in enumerate(pairs):
-            model = settings.configured_model(role)[0]
-            what = f"{model} ({role}, effort {effort or 'unset'})"
-            try:
-                try:
-                    engine = make_client(
-                        self.llm,
-                        effort=effort,
-                        model=settings.engine_settings(role)[1],
-                    )
-                except PassPaused as exc:
-                    if isinstance(exc, UsageLimitReached):
-                        raise
-                    # a pause the process has latched (another CLI since
-                    # the driver began, a relative HOME, the CLI's own
-                    # environment): the run's own client start meets it
-                    # again, within the invocation, which records it
-                    self.log(
-                        "preflight: the engine's client cannot start "
-                        f"({type(exc).__name__}), so no model is checked"
-                    )
-                    break
-                try:
-                    cli_version = getattr(engine, "cli_version", None)
-                    if pinned and cli_version and cli_version != pinned:
-                        self.log(
-                            f"preflight: the claude CLI is {cli_version}, "
-                            f"not the run's {pinned}, so no model is "
-                            "checked: a stage that starts the engine "
-                            "refuses the CLI as another setting"
-                        )
-                        break
-                    engine.complete(PREFLIGHT_PROMPT)
-                finally:
-                    close = getattr(engine, "close", None)
-                    if callable(close):
-                        close()
-            except ModelUnsupported as exc:
-                problems.append(
-                    f"the engine cannot run {what}: {exc.reason or exc}"
-                )
-                untried = [
-                    f"{settings.configured_model(later)[0]} ({later})"
-                    for later, _effort in pairs[index + 1 :]
-                ]
-                if untried:
-                    problems.append(
-                        "not tried, since that pause holds every later "
-                        f"call: {', '.join(untried)}"
-                    )
-                break
-            except Exception as exc:
-                status = getattr(exc, "status_code", None)
-                if status in LIMIT_STATUSES:
-                    problems.append(
-                        f"the API is "
-                        f"{'overloaded' if status == 529 else 'rate-limited'}"
-                        f" for {what}: try again later"
-                    )
-                    continue
-                problems.append(
-                    f"a trivial call to {what} failed: {_why(exc)}"
-                )
-        if problems:
-            raise PreflightFailed(problems)
-
-    def _preflight_documents(self, docs: Sequence[DocumentRun]) -> None:
-        """The PDF renderer, when the corpus holds a PDF (the vision
-        engine reads one through it, and the transcription check counts
-        its pages with it). A document is a PDF by its content as well as
-        its suffix, whatever its kind (`preflight_vision_transcription`),
-        so a PDF saved under an image name needs the renderer too."""
-        from yizkr.pipeline.transcribe import (
-            MissingPrerequisite,
-            preflight_vision_transcription,
-        )
-
-        try:
-            preflight_vision_transcription(doc.source for doc in docs)
-        except MissingPrerequisite as exc:
-            raise PreflightFailed([str(exc)]) from None
-
     # -- the manifest -----------------------------------------------------
 
     def _fields(
@@ -1461,7 +1077,7 @@ class ScratchDriver:
                 }
                 for doc in docs
             ],
-            "pacing": self._pacing(),
+            "pacing": self.preflight.pacing(),
             "scratch": {
                 "until": self.until,
                 "canaries": [doc.sha1 for doc in canaries],
@@ -2011,7 +1627,7 @@ class ScratchDriver:
             if stop is not None:
                 return stop, None
             if stage.touches_wiki:
-                problem = self._kept_problem()
+                problem = self.preflight.kept_problem()
                 if problem is not None:
                     raise ScratchRefused(f"{stage.name} not run: {problem}")
             context = CorpusContext(
@@ -2087,14 +1703,28 @@ class ScratchDriver:
         if self.exclusions is None:
             raise ExclusionConfigError(MISSING_LIST)
         found = self.documents()
-        self._plan_documents(found)
-        self._preflight_host()
+        preflight = self.preflight
+        preflight.plan(found)
+        self.slide_vision.validate(found, self.log)
+        # every problem the host has, listed together
+        problems = [
+            *preflight.model_problems(),
+            *preflight.pacing_problems(),
+            *preflight.anomaly_problems(),
+            *preflight.engine_problems(),
+            *preflight.disk_problems(),
+            *preflight.wiki_problems(),
+        ]
+        if problems:
+            raise PreflightFailed(problems)
         if not found:
             self.log(f"no supported documents in {self.folder}")
             return EXIT_OK
         unread = [doc for doc in found if doc.unreadable is not None]
         docs = [doc for doc in found if doc.unreadable is None]
-        self._preflight_documents(docs)
+        problems = preflight.document_problems(docs)
+        if problems:
+            raise PreflightFailed(problems)
         taken, duplicates = self._canonical(docs)
         canaries = self._canaries(taken)
         # the excerpts the documents' directories hold already join the
@@ -2138,11 +1768,11 @@ class ScratchDriver:
                 raise RunSettingsConflict(self.state_dir, conflicts)
         # a cache folder the cache would refuse, before the preflight's
         # calls and before anything is written
-        problems = self._cache_problems(past)
+        problems = preflight.cache_problems(past)
         if problems:
             raise PreflightFailed(problems)
         try:
-            self._preflight_models(past)
+            problems = preflight.call_problems(past)
         except UsageLimitReached as exc:
             # waited out as a limit a document's call meets is, before
             # anything is written
@@ -2150,6 +1780,8 @@ class ScratchDriver:
                 raise
             self.log(str(exc))
             return exc
+        if problems:
+            raise PreflightFailed(problems)
         self._views, self._derived, self._batches = {}, {}, {}
         self._prepared = set()
         self._refreshed = self._refreshes_made()

@@ -224,6 +224,16 @@ _EXTRACTION = (
     "pipeline/evidence_pages.py",
     "pipeline/llm.py",
     "pipeline/prompts/__init__.py",
+    # the merge's derivation of the links place records state, with the
+    # name keys it ties a container by, the anchoring check of the
+    # assignment path with the modules it reads, and claim review's
+    # location check (place_links.derive)
+    "pipeline/place_links.py",
+    "pipeline/clustering.py",
+    "pipeline/review_mentions.py",
+    "core/review_records.py",
+    "pipeline/fingerprints.py",
+    "pipeline/claim_review.py",
 )
 _EXTRACTION_PROMPTS = tuple(
     f"pipeline/prompts/{name}.md"

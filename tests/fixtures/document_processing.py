@@ -7,16 +7,19 @@ container handling, stage planning, publication and cancellation run normally.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import hashlib
 import json
 import os
 import re
 from pathlib import Path
+from typing import TypeVar
 
 import pytest
 
 from yizkr.claims import ArtifactRef, ClaimBatch
 from yizkr.core.corpus import ExclusionList
+from yizkr.pipeline.preflight import Preflight
 from yizkr.pipeline.scratch import ScratchDriver
 
 RUN = {
@@ -226,8 +229,53 @@ def engine_steps(calls: list[str]) -> list[str]:
     ]
 
 
+P = TypeVar("P", bound=Preflight)
+
+
+def preflight_as(kind: type[P], preflight: Preflight) -> P:
+    """A stand-in of the class `kind` for a driver's preflight, built from
+    the same settings and providers."""
+    return kind(
+        **{
+            setting.name: getattr(preflight, setting.name)
+            for setting in dataclasses.fields(preflight)
+            if setting.init
+        }
+    )
+
+
+class HostlessPreflight(Preflight):
+    """A driver's preflight without its host checks (models, pacing,
+    anomaly thresholds, engine, disk and wiki) or its trivial model calls,
+    which find nothing. The rest is the driver's own: the planned kinds,
+    the pacing the run records, the PDF renderer, the cache folder and the
+    kept-state check before a stage that touches the wiki."""
+
+    def model_problems(self):
+        return []
+
+    def pacing_problems(self):
+        return []
+
+    def anomaly_problems(self):
+        return []
+
+    def engine_problems(self):
+        return []
+
+    def disk_problems(self):
+        return []
+
+    def wiki_problems(self):
+        return []
+
+    def call_problems(self, past):
+        return []
+
+
 class IsolatedDriver(ScratchDriver):
-    """Real scratch scheduling with authored responses and local fixtures."""
+    """Real scratch scheduling with authored responses and local fixtures,
+    and the preflight without the host checks or the trivial calls."""
 
     def __init__(self, folder, state_dir, *, fail_step=None, **kwargs):
         kwargs.setdefault("exclusions", ExclusionList())
@@ -236,14 +284,9 @@ class IsolatedDriver(ScratchDriver):
         kwargs.setdefault("corpus_stages", ())
         kwargs.setdefault("min_free", 0)
         super().__init__(folder, state_dir, **kwargs)
+        self.preflight = preflight_as(HostlessPreflight, self.preflight)
         self.fail_step = fail_step
         self.calls = []
-
-    def _preflight_host(self):
-        pass
-
-    def _preflight_models(self, past):
-        pass
 
 
 class ScriptedDriver(IsolatedDriver):

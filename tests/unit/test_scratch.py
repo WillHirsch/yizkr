@@ -38,7 +38,14 @@ from yizkr import cli
 from yizkr.claims import ClaimBatch
 from yizkr.core.cancellation import current_cancellation
 from yizkr.core.corpus import ExclusionConfigError, ExclusionList
-from yizkr.pipeline import clustering, document_state, llm, monitor, scratch
+from yizkr.pipeline import (
+    clustering,
+    document_state,
+    llm,
+    monitor,
+    preflight,
+    scratch,
+)
 from yizkr.pipeline.document_state import directory_names
 from yizkr.pipeline.llm import CliVersionMismatch, UsageLimitReached
 from yizkr.pipeline.rundir import (
@@ -239,7 +246,7 @@ class Engine:
             self.fakes.preflight_closes += 1
 
     def complete(self, prompt, image_paths=()):
-        if prompt == scratch.PREFLIGHT_PROMPT and not image_paths:
+        if prompt == preflight.PREFLIGHT_PROMPT and not image_paths:
             self.preflighted = True
             self.fakes.preflights.append((self.model, self.effort))
             if self.fakes.preflight is not None:
@@ -2034,7 +2041,7 @@ class TestTheWiki:
     def test_nothing_can_tell_whether_the_instance_is_kept(
         self, tmp_path, fakes, monkeypatch
     ):
-        monkeypatch.setattr(scratch, "stack_unreachable", lambda env: None)
+        monkeypatch.setattr(preflight, "stack_unreachable", lambda env: None)
         ran: list = []
         stages = [self.stage(ran)]
         driver = a_run(tmp_path, small(tmp_path), fakes, corpus_stages=stages)
@@ -2042,8 +2049,28 @@ class TestTheWiki:
             driver.run()
         assert not driver.state_dir.exists() and ran == []
 
+    def test_no_kept_state_callable_refuses_the_wiki(
+        self, tmp_path, fakes, monkeypatch
+    ):
+        """With no callable configured to tell whether the instance is
+        kept (KEPT_STATE is None as the driver is built), a stage that
+        touches the wiki is refused before anything is written."""
+        monkeypatch.setattr(preflight, "stack_unreachable", lambda env: None)
+        monkeypatch.setattr(scratch, "KEPT_STATE", None)
+        ran: list = []
+        stages = [self.stage(ran)]
+        driver = a_run(tmp_path, small(tmp_path), fakes, corpus_stages=stages)
+        with pytest.raises(PreflightFailed) as refused:
+            driver.run()
+        assert [
+            problem
+            for problem in refused.value.problems
+            if "nothing can tell" in problem
+        ]
+        assert not driver.state_dir.exists() and ran == []
+
     def test_a_kept_instance_is_refused(self, tmp_path, fakes, monkeypatch):
-        monkeypatch.setattr(scratch, "stack_unreachable", lambda env: None)
+        monkeypatch.setattr(preflight, "stack_unreachable", lambda env: None)
         ran: list = []
         driver = a_run(
             tmp_path,
@@ -2062,7 +2089,7 @@ class TestTheWiki:
         def unreachable(env):
             return "ConnectionError: refused"
 
-        monkeypatch.setattr(scratch, "stack_unreachable", unreachable)
+        monkeypatch.setattr(preflight, "stack_unreachable", unreachable)
         driver = a_run(
             tmp_path,
             small(tmp_path),
@@ -2079,7 +2106,7 @@ class TestTheWiki:
         def unreachable(env):
             raise AssertionError("the stack was asked for")
 
-        monkeypatch.setattr(scratch, "stack_unreachable", unreachable)
+        monkeypatch.setattr(preflight, "stack_unreachable", unreachable)
         driver = a_run(
             tmp_path,
             small(tmp_path),
@@ -2092,7 +2119,7 @@ class TestTheWiki:
     def test_it_runs_on_an_instance_not_kept_checked_again_before_it(
         self, tmp_path, fakes, monkeypatch
     ):
-        monkeypatch.setattr(scratch, "stack_unreachable", lambda env: None)
+        monkeypatch.setattr(preflight, "stack_unreachable", lambda env: None)
         ran: list = []
         answers = iter([False, False])
         driver = a_run(
@@ -2139,7 +2166,7 @@ class TestPreflight:
         def disk_usage(path):
             return shutil._ntuple_diskusage(100, 99, 1)
 
-        monkeypatch.setattr(scratch.shutil, "disk_usage", disk_usage)
+        monkeypatch.setattr(shutil, "disk_usage", disk_usage)
         driver = a_run(tmp_path, small(tmp_path), fakes, min_free=1024**3)
         with pytest.raises(PreflightFailed) as refused:
             driver.run()
@@ -2172,12 +2199,12 @@ class TestPreflight:
         config = tmp_path / "other-config"
         config.mkdir()
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
-        assert not scratch.claude_logged_in()
+        assert not preflight.claude_logged_in()
         if login == "token":
             monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "fictional")
         else:
             (config / ".claude.json").write_text('{"oauthAccount": {"x": 1}}')
-        assert scratch.claude_logged_in()
+        assert preflight.claude_logged_in()
 
     def test_a_global_config_nested_too_deep_is_no_login(
         self, tmp_path, monkeypatch
@@ -2189,7 +2216,7 @@ class TestPreflight:
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
         monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
         (config / ".claude.json").write_text("[" * 100_000)
-        assert not scratch.claude_logged_in()
+        assert not preflight.claude_logged_in()
 
     def test_a_pdf_needs_the_renderer(self, tmp_path, fakes, monkeypatch):
         from yizkr.pipeline import transcribe
@@ -2692,7 +2719,7 @@ class TestPreflightCalls:
             match = "poppler"
         elif refusal == "stack":
             monkeypatch.setattr(
-                scratch, "stack_unreachable", lambda env: "refused"
+                preflight, "stack_unreachable", lambda env: "refused"
             )
             options["corpus_stages"] = [
                 CorpusStage("write", Recorder(), touches_wiki=True)
@@ -2704,7 +2731,7 @@ class TestPreflightCalls:
             def disk_usage(path):
                 return shutil._ntuple_diskusage(100, 99, 1)
 
-            monkeypatch.setattr(scratch.shutil, "disk_usage", disk_usage)
+            monkeypatch.setattr(shutil, "disk_usage", disk_usage)
             options["min_free"] = 1024**3
             match = "GiB free"
         driver = a_run(tmp_path, corpus, fakes, **options)
@@ -3111,7 +3138,7 @@ class TestPreflightCalls:
         command = call[0]
         assert command[command.index("--model") + 1] == MODEL
         assert command[command.index("--effort") + 1] == "low"
-        assert call[1]["input"] == scratch.PREFLIGHT_PROMPT
+        assert call[1]["input"] == preflight.PREFLIGHT_PROMPT
         assert not driver.state_dir.exists()
 
 

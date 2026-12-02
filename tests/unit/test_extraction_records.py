@@ -1184,6 +1184,8 @@ class TestTheManifestsRecords:
             "retried_chunks",
             # excerpt languages moved in from source (#668)
             "excerpt_language_moved",
+            # the links place records state, derived and left out
+            "place_links",
         }
 
 

@@ -8,6 +8,12 @@ A choice may come from an identity map (``cluster_proposals``): its
 ``proposal_origin`` then names ``MAP_PROPOSAL`` and records the map's method
 and cluster for the mention, and its candidates say whether an assigned
 mention among the clustered sources represents their entity.
+
+One application applies every approved creation in its scope. Each
+choice's basis shows, as siblings, the request's other creations that the
+blocker offers for its mention, so creations proposed together are
+reviewed with each other, and a creation that blocks against one the
+operation has made without its basis showing it is deferred.
 """
 
 from __future__ import annotations
@@ -19,7 +25,10 @@ from pathlib import Path
 from typing import Any
 
 from yizkr.core.mutation_guard import protected_mutation
-from yizkr.core.reviewed_creation import creation_review_evidence
+from yizkr.core.reviewed_creation import (
+    creation_review_evidence,
+    reviewed_entity,
+)
 from yizkr.core.write_recovery import CreationRegistry
 from yizkr.pipeline.assignment_aliases import AssignmentPublication
 from yizkr.pipeline.assignment_stages import (
@@ -39,10 +48,14 @@ from yizkr.pipeline.clustering import (
 from yizkr.pipeline.cohort_context import (
     CohortCandidates,
     CohortContext,
+    CreationContext,
+    OperationSiblings,
     capture_cohort_context,
+    item_terms,
     matching_candidates,
 )
 from yizkr.pipeline.identity_review import ReviewRefused, ReviewStore
+from yizkr.pipeline.review_mentions import canonical_basis
 from yizkr.pipeline.review_stages import (
     MentionKey,
     PreparedReview,
@@ -54,6 +67,13 @@ from yizkr.pipeline.source_bindings import unique_source_qids
 
 _EVIDENCE = "cohort_candidates"
 _METHODS = {"assign": "reviewed_assignment", "new_entity": "reviewed_creation"}
+# the cohort evidence's list of a choice's sibling creations, present only
+# when it has one: each the creating mention and the label, aliases and
+# kind of the entity its review shows
+SIBLINGS = "sibling_creations"
+# why an application defers a creation: its mention blocks against a
+# sibling the operation has made that its reviewed basis does not show
+UNREVIEWED_SIBLING = "unreviewed_sibling_creation"
 # the operation a choice derived from an identity map names in its origin
 MAP_PROPOSAL = "identity-map-proposal"
 # the methods an identity map gives a mention (clustering), which a derived
@@ -95,11 +115,25 @@ class PreparedCohort:
 
 
 @dataclass(frozen=True)
+class DeferredCreation:
+    """An approved creation an application did not make: its mention, why
+    (``UNREVIEWED_SIBLING``), and the sibling creations, by mention, that
+    its mention blocks against and its reviewed basis does not show."""
+
+    mention: str
+    reason: str
+    siblings: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class CohortApplication:
     acceptance: AssignmentAcceptance
     publications: tuple[AssignmentPublication, ...]
     request: ReviewRequest
     protection: dict
+    # approved creations left unmade, whose mentions acceptance also
+    # returns as awaiting creation
+    deferred: tuple[DeferredCreation, ...] = ()
 
 
 def _scope(proposal, mentions):
@@ -119,17 +153,53 @@ def _creation_payload(client, label, mention_id):
     return item.get_json()
 
 
-def _candidate_basis(context, match, own_proposal, represented=None):
-    candidates = []
-    for candidate in match.candidates:
-        # An exact creation's own result is expected on interrupted retries.
-        # Its current source interpretation and original payload are still
-        # reviewed separately, and every competing candidate remains visible.
-        if any(
-            c.authorization.decision.proposal.id == own_proposal
-            for c in candidate.creations
-        ):
+def _reviewed_entities(observed, sources, choices, accepted):
+    """The entity a creation review shows (``reviewed_entity``), from the
+    current products, for the mention of each creation choice whose
+    mention has no accepted assignment, by mention ID. A mention with no
+    entity record, which no creation can take, has none."""
+    stable: dict[str, dict[str, str]] = {}
+    for (artifact, local), mention in observed.mentions.items():
+        stable.setdefault(artifact, {})[local] = mention.id
+    found = {}
+    for proposal in choices:
+        if proposal.operation != "new_entity":
             continue
+        mention = observed.mentions[proposal.mentions[0].key]
+        if mention.id in accepted or mention.id in found:
+            continue
+        artifact, local = mention.key
+        interpretation = canonical_basis(
+            sources[artifact].batch, local, stable[artifact]
+        )
+        if interpretation["interpretation"] is not None:
+            found[mention.id] = reviewed_entity(
+                interpretation, local, observed.labels[mention.id]
+            )
+    return found
+
+
+def _sibling(mention, entity):
+    return {
+        "mention": mention,
+        "label": entity.label,
+        "aliases": sorted(set(entity.aliases)),
+        "kind": entity.kind,
+    }
+
+
+def _candidate_basis(context, match, creating, operation, represented=None):
+    """The cohort evidence of a choice of ``operation`` for a mention. The
+    candidates leave out the request's unaccepted creations, the choice's
+    own among them: an interrupted retry expects the exact creation's own
+    result, whose source interpretation and original payload are reviewed
+    separately, and each other one the blocker offers is listed as a
+    sibling, by its mention and reviewed entity. A creating mention's
+    creation choice is not shown a sibling's item even once a curator
+    types it; an ``assign`` choice is shown every candidate
+    (``ContextMention.shown``)."""
+    candidates = []
+    for candidate in match.shown(operation):
         entry = {
             "qid": candidate.qid,
             "binding": (
@@ -145,18 +215,22 @@ def _candidate_basis(context, match, own_proposal, represented=None):
         if represented is not None:
             entry[REPRESENTED] = represented(candidate)
         candidates.append(entry)
-    pending = [
-        c.authorization.digest
-        for c in match.pending
-        if c.authorization.decision.proposal.id != own_proposal
-    ]
-    return {
+    basis = {
         "format": 1,
         "generation": context.projection.generation.model_dump(mode="json"),
         "candidates": candidates,
-        "pending_creations": sorted(pending),
+        "pending_creations": sorted(
+            c.authorization.digest for c in match.pending
+        ),
         "uncovered_qids": list(context.uncovered_qids),
     }
+    # Absent when empty, so a basis without siblings keeps its encoding
+    # and its decision.
+    if match.siblings:
+        basis[SIBLINGS] = [
+            _sibling(mention, creating[mention]) for mention in match.siblings
+        ]
+    return basis
 
 
 def _marks(origin, prior, represented):
@@ -206,6 +280,25 @@ def prepare_cohort_additions(
     unrelated graph edits and previously accepted identities do not revoke
     unchanged source decisions. This read-only graph capture is repeated
     inside the enforced application boundary.
+
+    The request's ``new_entity`` choices, stored or supplied and whatever
+    their decisions, whose mentions have no accepted assignment, are
+    creating. Each ``assign`` or ``new_entity`` choice's basis lists, under
+    ``SIBLINGS``, the other creating mentions whose reviewed entity the
+    blocker offers for its mention, and leaves every creating mention's
+    authorization, its own included, out of its candidates and pending
+    creations. A creating mention's item is no candidate of any creating
+    mention's ``new_entity`` choice, even once a curator types the item;
+    every ``assign`` choice whose mention blocks against the typed item's
+    row, one whose mention also holds a ``new_entity`` choice included,
+    has it as a candidate, bound through the creation's recovered binding.
+    A sibling is named by mention, never by proposal or authorization, and
+    shown by the label, aliases and kind its review shows, so its entry
+    does not change while it is proposed, approved, authorized or created,
+    and a change in that entity returns to review only the choices that
+    list it. Once a sibling's assignment is accepted, its creation is an
+    ordinary candidate, and a choice still unassigned that listed it needs
+    review again.
 
     ``represented`` names the entities that an assigned mention among the
     clustered sources represents. Given, each candidate of a choice derived
@@ -288,8 +381,18 @@ def prepare_cohort_additions(
             previous.setdefault(proposal.mentions[0].key, set()).add(
                 proposal.target.qid
             )
+    creating = _reviewed_entities(
+        observed,
+        {source.artifact_sha1: source for source in request.sources},
+        choices.values(),
+        context.projection.assignments.assignments,
+    )
     candidates = matching_candidates(
-        context, request.sources, observed, previous_qids=previous
+        context,
+        request.sources,
+        observed,
+        previous_qids=previous,
+        creating=creating,
     )
     by_mention = {m.match.mention_id: m for m in candidates.mentions}
     proposals = []
@@ -312,9 +415,8 @@ def prepare_cohort_additions(
             graph_basis = _candidate_basis(
                 context,
                 by_mention[mention.id],
-                prior.id
-                if prior and proposal.operation == "new_entity"
-                else None,
+                creating,
+                proposal.operation,
                 _marks(proposal.origin, prior, represented),
             )
         evidence[_EVIDENCE] = graph_basis
@@ -454,11 +556,6 @@ def _approved_scope(prepared, scope):
             raise ReviewRefused(
                 "chosen target is absent from current candidates"
             )
-    creations = [d for d in approved if d.proposal.operation == "new_entity"]
-    if len(creations) > 1:
-        raise ReviewRefused(
-            "apply at most one reviewed creation per protected operation"
-        )
     return selected, approved
 
 
@@ -475,12 +572,27 @@ def apply_cohort_additions(
 ) -> CohortApplication:
     """Accept identities, publish origins and aliases; do not approve claims.
 
-    The configured server guard is mandatory. A single creation per call lets
-    the next choice inspect its predecessor as a candidate. Retry with the same
-    review store, source products, capability path and operation ID. No saved
-    projection, local lock or caller-supplied evidence substitutes for capture.
-    A caller may recheck external inputs through ``admit`` after guarded
-    preparation, before any creation, assignment or provenance publication.
+    The configured server guard is mandatory, and held once for the whole
+    operation. Every approved creation in scope is made, in the order of
+    its mention's artifact SHA-1 and local ID, and every selected mention
+    is then accepted by one acceptance. Before a creation is authorized,
+    its mention is blocked against the actual row of each sibling creation
+    bound so far, one bound before the operation included
+    (``OperationSiblings``): one its reviewed basis does not show defers
+    the creation, which leaves no authorization, is returned in
+    ``deferred`` with the siblings it blocks against, and awaits creation
+    in the acceptance. The other creations proceed. A creation already
+    authorized, by an earlier attempt or by an unfinished application of
+    another scope, resumes through its intent without that check. The
+    capture's query-index precondition holds at the start only: each
+    creation the operation makes is then checked as a sibling, from its
+    own authorization and payload, not through the query service.
+
+    Retry with the same review store, source products, capability path and
+    operation ID. No saved projection, local lock or caller-supplied
+    evidence substitutes for capture. A caller may recheck external inputs
+    through ``admit`` after guarded preparation, before any creation,
+    assignment or provenance publication.
     """
     from yizkr.pipeline.cohort_provenance import publish_cohort_assignment
 
@@ -498,20 +610,49 @@ def apply_cohort_additions(
         )
         if admit is not None:
             admit()
+        creations = sorted(
+            (d for d in approved if d.proposal.operation == "new_entity"),
+            key=lambda d: mentions[d.proposal.mentions[0]].key,
+        )
+        context = current.context
+        accepted = context.projection.assignments.assignments
+        authorized = {c.authorization.mention.id for c in context.creations}
+        made = OperationSiblings(
+            context, current.request.sources, current.candidates.creating
+        )
+        deferred = []
         with store.pin_projection(
             current.review.projection, list(mentions.values())
         ):
             targets = {b.entity_id: b for b in current.request.current_targets}
-            for decision in approved:
-                if decision.proposal.operation != "new_entity":
-                    continue
+            for decision in creations:
+                mention = mentions[decision.proposal.mentions[0]]
+                if mention.id not in accepted and mention.id not in authorized:
+                    shown = {
+                        sibling["mention"]
+                        for sibling in decision.proposal.basis["evidence"][
+                            _EVIDENCE
+                        ].get(SIBLINGS, ())
+                    }
+                    unshown = tuple(
+                        sibling
+                        for sibling in made.blocked(mention)
+                        if sibling not in shown
+                    )
+                    if unshown:
+                        deferred.append(
+                            DeferredCreation(
+                                mention.id, UNREVIEWED_SIBLING, unshown
+                            )
+                        )
+                        continue
                 guard.assert_active()
                 payload = decision.proposal.basis["evidence"][
                     "reviewed_creation"
                 ]["initial_payload"]
                 authorization = registry.authorize_reviewed_creation(
                     decision,
-                    mentions[decision.proposal.mentions[0]],
+                    mention,
                     initial_payload=payload,
                     origin={"protection": guard.evidence},
                 )
@@ -530,6 +671,13 @@ def apply_cohort_additions(
                 )
                 registry.index_binding(binding)
                 targets[binding.entity_id] = binding
+                made.add(
+                    CreationContext(
+                        authorization=authorization,
+                        binding=binding,
+                        current_terms=item_terms(payload),
+                    )
+                )
         # Acceptance opens its own pinned transaction and proves the exact
         # creation receipt. No invented assign proposal is inserted here.
         guarded_request = replace(
@@ -567,5 +715,9 @@ def apply_cohort_additions(
         )
         guard.assert_active()
         return CohortApplication(
-            acceptance, publications, guarded_request, guard.evidence
+            acceptance,
+            publications,
+            guarded_request,
+            guard.evidence,
+            tuple(deferred),
         )
