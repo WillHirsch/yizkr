@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.fixtures import records
+from tests.fixtures import records, renamed_pdfs
 from tests.fixtures.records import page_text, record_answer
 from tests.unit.test_scratch import (  # noqa: F401
     CLI,
@@ -634,6 +634,35 @@ class TestTheCheck:
         (found,) = report.outcomes
         assert found.outcome == REJECTED
         assert "(pages-extra)" in found.detail
+
+    @pytest.mark.parametrize(
+        "pages, outcome, detail",
+        [
+            (1, REJECTED, "(pages-missing)"),
+            (3, IMPORTED, "adopted"),
+            (4, REJECTED, "(pages-extra)"),
+        ],
+    )
+    def test_a_pdf_under_an_image_name_s_reading_gives_exactly_its_pages(
+        self, tmp_path, engine, monkeypatch, pages, outcome, detail
+    ):
+        """A PDF saved as a PNG is checked as the PDF it is, against its
+        pages, as the run checks it: an archived reading of it gives
+        exactly the PDF's three pages."""
+        corpus = small(tmp_path)
+        renamed_pdfs.write(corpus.folder / renamed_pdfs.NAME)
+        sha1 = corpus.sha1(renamed_pdfs.NAME)
+        archive = Archive(tmp_path / "archive")
+        archive.add(
+            Path(renamed_pdfs.NAME).stem,
+            file=renamed_pdfs.NAME,
+            sha1=sha1,
+            text=renamed_pdfs.record(pages),
+        )
+        renamed_pdfs.fake_poppler(tmp_path / "bin", monkeypatch, pages=3)
+        found = outcome_of(import_(tmp_path, archive, corpus), sha1)
+        assert found.outcome == outcome
+        assert detail in found.detail
 
     def test_a_stricter_check_reaches_an_adoption_in_the_run(
         self, tmp_path, engine, monkeypatch
@@ -1317,16 +1346,18 @@ class TestRefusals:
         with pytest.raises(ImportRefused, match="is not a folder"):
             import_(tmp_path, archive, corpus)
 
+    @pytest.mark.parametrize("name", ["report.pdf", renamed_pdfs.NAME])
     def test_a_pdf_without_the_renderer_is_refused(
-        self, tmp_path, engine, monkeypatch
+        self, tmp_path, engine, monkeypatch, name
     ):
+        """A PDF by its suffix, or by its content under an image name."""
         corpus = small(tmp_path)
-        (corpus.folder / "report.pdf").write_bytes(b"%PDF-1.4 fictional")
+        (corpus.folder / name).write_bytes(b"%PDF-1.4 fictional")
         archive = Archive(tmp_path / "archive")
         archive.add(
-            "report",
-            file="report.pdf",
-            sha1=corpus.sha1("report.pdf"),
+            Path(name).stem,
+            file=name,
+            sha1=corpus.sha1(name),
             text=GRAVESTONE,
         )
         monkeypatch.setattr(shutil, "which", lambda tool: None)

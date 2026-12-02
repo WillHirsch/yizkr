@@ -13,11 +13,11 @@ its English, German, Russian and Frisian, or invented engine text.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import pytest
 
 from tests.fixtures import example_universe as u
+from tests.fixtures import renamed_pdfs
 from tests.fixtures.records import page_text, record_answer, record_page
 from yizkr.claims import ArtifactRef
 from yizkr.model.schema import load_manifest
@@ -453,10 +453,22 @@ class TestTheCheckReadsTheRecord:
         assert check.signature == "media-missing"
         assert "page 1's notes" in check.reason
 
-    def test_a_pdf_is_known_by_its_suffix_in_any_case(self):
-        assert is_pdf(Path("FAMILY-HISTORY.PDF"))
-        assert is_pdf(Path("family-history.pdf"))
-        assert not is_pdf(Path("letter-excerpt-1939.png"))
+    def test_a_pdf_is_known_by_its_content_as_well_as_its_suffix(
+        self, tmp_path
+    ):
+        """By its suffix in any case, whatever the file holds, or by
+        `%PDF-` within its first 1024 bytes, whatever it is called."""
+        files = {
+            "FAMILY-HISTORY.PDF": (b"fictional", True),
+            "family-history.pdf": (b"fictional", True),
+            "letter-excerpt-1939.png": (b"\x89PNG fictional", False),
+            renamed_pdfs.NAME: (renamed_pdfs.pdf(), True),
+            "within.png": (b"\x89PNG" + b"\0" * 1015 + b"%PDF-1.4", True),
+            "beyond.png": (b"\x89PNG" + b"\0" * 1016 + b"%PDF-1.4", False),
+        }
+        for name, (data, pdf) in files.items():
+            (tmp_path / name).write_bytes(data)
+            assert is_pdf(tmp_path / name) is pdf, name
 
     @pytest.mark.parametrize(
         "line, signature",
@@ -538,11 +550,10 @@ class TestTheCheckReadsTheRecord:
         assert (check.passed, check.failure) == (False, TOO_SHORT)
 
     def test_a_verdict_names_the_check_that_reads_the_record(self):
-        """The check's version rose when it began reading the record, so
-        a verdict tells the record's check from the wording's."""
-        assert CHECK_VERSION == 3
+        """A verdict on a record names the version of the check that
+        read it."""
         check, _record = check_answer(record_answer(CAPTION), pages=1)
-        assert check.version == 3
+        assert check.version == CHECK_VERSION
 
 
 class FakeClient:

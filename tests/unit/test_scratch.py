@@ -26,6 +26,7 @@ from pathlib import Path
 import pytest
 
 from tests.fixtures import example_universe as u
+from tests.fixtures import renamed_pdfs
 from tests.fixtures.decks import deck_text
 from tests.fixtures.records import record_answer
 from tests.unit.stage_counts import disagreement
@@ -2200,6 +2201,22 @@ class TestPreflight:
         with pytest.raises(PreflightFailed, match="poppler"):
             driver.run()
         assert not driver.state_dir.exists()
+
+    def test_a_pdf_under_an_image_name_needs_the_renderer(
+        self, tmp_path, fakes, monkeypatch
+    ):
+        """The corpus's only PDF is saved as a PNG. It is read whole as
+        the PDF it is, and checked against its pages, so the run refuses
+        to start without poppler-utils, before it writes anything."""
+        corpus = small(tmp_path)
+        renamed_pdfs.write(corpus.folder / renamed_pdfs.NAME)
+        monkeypatch.setattr(shutil, "which", lambda tool: None)
+        driver = a_run(tmp_path, corpus, fakes)
+        with pytest.raises(PreflightFailed) as refused:
+            driver.run()
+        assert any("poppler-utils" in p for p in refused.value.problems)
+        assert not driver.state_dir.exists()
+        assert fakes.calls == []
 
     @pytest.mark.parametrize(
         "thresholds, why",

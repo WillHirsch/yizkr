@@ -25,6 +25,7 @@ import sys
 import pytest
 
 from tests.fixtures import example_universe as u
+from tests.fixtures import renamed_pdfs
 from tests.fixtures.document_processing import IsolatedDriver, prepare_document
 from tests.fixtures.records import page_text, record_answer
 from tests.unit.test_claude_code_pinning import (
@@ -60,6 +61,8 @@ from yizkr.pipeline.transcription_check import (
     FLAG,
     MIN_TEXT_CHARS_PER_PAGE,
     NOT_A_RECORD,
+    PAGES_EXTRA,
+    PAGES_MISSING,
     REFUSAL,
     SHORT_OUTPUT_CHARS,
     SIGNATURES,
@@ -70,6 +73,7 @@ from yizkr.pipeline.transcription_check import (
     TranscriptionCheckFailed,
     check_transcription,
     find_signature,
+    is_pdf,
     media_page_count,
     minimum_text_chars,
     require_valid_transcription,
@@ -718,11 +722,30 @@ class FakeRun:
 
 class TestMediaPageCount:
     def test_image_is_one_page(self, tmp_path):
-        assert media_page_count(tmp_path / "scan.jpg") == 1
-        assert media_page_count(tmp_path / "scan.TIFF") == 1
+        for name in ("scan.jpg", "scan.TIFF"):
+            (tmp_path / name).write_bytes(b"fictional scan: " + name.encode())
+            assert media_page_count(tmp_path / name) == 1
 
     def test_other_files_are_unknown(self, tmp_path):
-        assert media_page_count(tmp_path / "interview.txt") is None
+        interview = tmp_path / "interview.txt"
+        interview.write_text(STAMP)
+        assert media_page_count(interview) is None
+
+    def test_a_pdf_under_an_image_name_is_counted_by_pdfinfo(
+        self, tmp_path, monkeypatch
+    ):
+        """A PDF is known by its content as well as its suffix, as the
+        vision route knows it, so a PDF saved as a PNG has its pages."""
+        renamed_pdfs.fake_poppler(tmp_path / "bin", monkeypatch, pages=3)
+        path = renamed_pdfs.write(tmp_path / renamed_pdfs.NAME)
+        assert is_pdf(path)
+        assert media_page_count(path) == 3
+
+    def test_a_file_that_cannot_be_read_is_known_by_its_suffix(self, tmp_path):
+        assert is_pdf(tmp_path / "missing.PDF")
+        assert not is_pdf(tmp_path / "missing.png")
+        assert media_page_count(tmp_path / "missing.png") == 1
+        assert media_page_count(tmp_path / "missing.txt") is None
 
     def test_pdf_count_comes_from_pdfinfo(self, tmp_path, monkeypatch):
         fake = FakeRun(stdout="Title:  x\nPages:          3\nEncrypted: no\n")
@@ -831,11 +854,25 @@ class TestPreflight:
             asked.append(name)
             return None
 
-        preflight_vision_transcription([tmp_path / "a.jpg"], which)
+        image, pdf = tmp_path / "a.jpg", tmp_path / "b.PDF"
+        image.write_bytes(b"fictional scan: a.jpg")
+        pdf.write_bytes(renamed_pdfs.pdf())
+        preflight_vision_transcription([image], which)
         assert asked == []
         with pytest.raises(MissingPrerequisite):
+            preflight_vision_transcription([image, pdf], which)
+
+    def test_a_pdf_under_an_image_name_needs_the_renderer(self, tmp_path):
+        """Whatever its name, a file whose content is a PDF is read and
+        checked as a PDF, so it needs the renderer; a file that cannot be
+        read is a PDF by its suffix alone."""
+        path = renamed_pdfs.write(tmp_path / renamed_pdfs.NAME)
+        with pytest.raises(MissingPrerequisite):
+            preflight_vision_transcription([path], no_tools)
+        preflight_vision_transcription([tmp_path / "missing.png"], no_tools)
+        with pytest.raises(MissingPrerequisite):
             preflight_vision_transcription(
-                [tmp_path / "a.jpg", tmp_path / "b.PDF"], which
+                [tmp_path / "missing.pdf"], no_tools
             )
 
     def test_the_transcriber_leaves_the_host_check_to_the_run(
@@ -917,6 +954,29 @@ class TestTranscribers:
             scan_file(tmp_path)
         )
         assert len(image.pages) == 2
+
+    @pytest.mark.parametrize(
+        "pages, failure", [(1, PAGES_MISSING), (3, None), (4, PAGES_EXTRA)]
+    )
+    def test_a_pdf_under_an_image_name_is_checked_against_its_pages(
+        self, tmp_path, monkeypatch, pages, failure
+    ):
+        """A PDF saved as a PNG is read whole as the PDF it is, and so is
+        checked as one: its record gives exactly its three pages."""
+        renamed_pdfs.fake_poppler(tmp_path / "bin", monkeypatch, pages=3)
+        path = renamed_pdfs.write(tmp_path / renamed_pdfs.NAME)
+        transcriber = LlmVisionTranscriber(
+            FakeLlm(renamed_pdfs.record(pages)), excluded=lambda sha1: False
+        )
+        if failure is None:
+            assert len(transcriber.transcribe(path).pages) == 3
+            return
+        with pytest.raises(TranscriptionCheckFailed) as caught:
+            transcriber.transcribe(path)
+        assert (caught.value.check.failure, caught.value.check.pages) == (
+            failure,
+            3,
+        )
 
     def test_passing_output_is_the_unchecked_output(self, tmp_path):
         # Completed producer metadata is separate from the checked content.

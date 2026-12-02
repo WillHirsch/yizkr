@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 
 from tests.fixtures import example_universe as u
-from tests.fixtures import pdfs, records
+from tests.fixtures import pdfs, records, renamed_pdfs
 from tests.fixtures.document_processing import ScriptedDriver, quiet, this_run
 from tests.fixtures.records import page_text, record_answer, record_page
 from tests.unit.test_llmcache import (
@@ -2099,6 +2099,43 @@ class TestReuse:
         again = run(tmp_path, corpus, reader)
         (aside,) = set_asides(again)
         assert "(pages-extra)" in aside["reason"]
+
+    @pytest.mark.parametrize(
+        "pages, failures",
+        [(1, ["pages-missing"]), (3, []), (4, ["pages-extra"])],
+    )
+    def test_a_pdf_under_an_image_name_is_checked_for_its_pages_on_reuse(
+        self, tmp_path, monkeypatch, pages, failures
+    ):
+        """A PDF saved as a PNG is read whole by vision as the PDF it is,
+        and a reused reading of it is checked against the PDF's pages, as
+        any PDF's is. Its pages are not counted when the reading is made,
+        so the reading stands then, and is judged once they are."""
+        corpus = tmp_path / "corpus"
+        corpus.mkdir()
+        renamed_pdfs.write(corpus / renamed_pdfs.NAME)
+        reader = Reader(
+            {
+                Path(renamed_pdfs.NAME).stem: [
+                    renamed_pdfs.record(pages),
+                    renamed_pdfs.record(3),
+                ]
+            }
+        )
+        renamed_pdfs.fake_poppler(tmp_path / "bin", monkeypatch, pages=None)
+        run(tmp_path, corpus, reader)
+        renamed_pdfs.fake_poppler(tmp_path / "bin", monkeypatch, pages=3)
+        again = run(tmp_path, corpus, reader)
+        reasons = [aside["reason"] for aside in set_asides(again, "media")]
+        assert len(reasons) == len(failures)
+        assert all(
+            f"({failure})" in reason
+            for failure, reason in zip(failures, reasons, strict=True)
+        )
+        # a reading set aside is made again, and gives the three pages
+        assert len(reader.read) == 1 + len(failures)
+        doc = document(again, renamed_pdfs.NAME)
+        assert len(transcription_of(doc).pages) == 3
 
     def test_text_read_from_a_text_layer_is_never_checked(
         self, tmp_path, monkeypatch

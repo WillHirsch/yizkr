@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import ctypes
 import hashlib
+import struct
+import zlib
 from pathlib import Path
 
 import pypdfium2 as pdfium
@@ -207,6 +209,38 @@ def test_direct_vision_cannot_bypass_exclusions_by_pdf_filename(
         LlmVisionTranscriber(
             client, excluded=lambda sha1: sha1 == JPEG_SHA1
         ).transcribe(path)
+    assert client.requests == []
+
+
+def png_with_text(keyword: str, text: str) -> bytes:
+    """A real PNG, the permitted grey image, with a tEXt chunk holding
+    `text` under `keyword` after its header."""
+    chunk = (
+        b"tEXt" + keyword.encode("latin-1") + b"\0" + text.encode("latin-1")
+    )
+    header_end = 8 + 4 + 4 + 13 + 4
+    return (
+        PERMITTED_PNG[:header_end]
+        + struct.pack(">I", len(chunk) - 4)
+        + chunk
+        + struct.pack(">I", zlib.crc32(chunk))
+        + PERMITTED_PNG[header_end:]
+    )
+
+
+def test_a_png_whose_text_names_a_pdf_header_fails_closed(tmp_path):
+    """A real PNG holding `%PDF-` in a text chunk within its first 1024
+    bytes is taken for a PDF, as any such file is, and the exclusions
+    cannot be established for it: it is refused before any model call."""
+    path = tmp_path / "letter-excerpt-1939.png"
+    path.write_bytes(
+        png_with_text("Comment", "Our Family from Germany, scan %PDF-1.4")
+    )
+    client = RecordingClient()
+    with pytest.raises(textlayer.PdfExclusionError):
+        LlmVisionTranscriber(client, excluded=lambda sha1: False).transcribe(
+            path
+        )
     assert client.requests == []
 
 

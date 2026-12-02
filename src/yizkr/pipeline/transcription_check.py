@@ -100,8 +100,10 @@ judges a transcription, whether freshly made, kept or imported, calls
 its record if it has one) rather than keeping patterns of its own. The
 step has its own name and version (`CHECK_STAGE`, `CHECK_VERSION`), which
 each verdict records: a change to what it fails or flags on (a signature,
-its tier, the floor, the page count, the record, or the tool errors)
-bumps `CHECK_VERSION`. No key needs it. The transcribers check every
+its tier, the floor, the page count, which media it takes for a PDF read
+whole, the record, or the tool errors) bumps `CHECK_VERSION`, whether the
+change is in `check_transcription` or in what `media_page_count` and
+`is_pdf` give it. No key needs it. The transcribers check every
 output they return, whether the engine made it in this call or the LLM
 cache kept it from an earlier one, and the orchestrator checks every
 transcription view it reuses (ADR-0032 §1), so a stricter check applies
@@ -142,7 +144,7 @@ from yizkr.pipeline.transcription_record import (
 )
 
 CHECK_STAGE = "transcription-check"
-CHECK_VERSION = 3
+CHECK_VERSION = 4
 
 # The fewest letters or digits per page a transcription of two or more
 # pages may hold; see the module docstring for why it is this low.
@@ -879,8 +881,20 @@ def check_answer(
 
 def is_pdf(media_path: Path) -> bool:
     """Whether the media at `media_path` is a PDF, whose record, read
-    whole, gives exactly its pages (check_transcription's `whole_pdf`)."""
-    return media_path.suffix.lower() == ".pdf"
+    whole, gives exactly its pages (check_transcription's `whole_pdf`).
+
+    A PDF is recognized by its content as well as its suffix, as the
+    vision route recognizes it (`textlayer.is_pdf_input`, the one
+    definition): a `.pdf` suffix in any case, or `%PDF-` in the file's
+    first 1024 bytes whatever it is called, so a PDF saved under an image
+    name is checked as the PDF the engine reads. A file that cannot be
+    read is decided by its suffix alone."""
+    from yizkr.pipeline.textlayer import is_pdf_input
+
+    try:
+        return is_pdf_input(media_path)
+    except OSError:
+        return media_path.suffix.lower() == ".pdf"
 
 
 def require_valid_transcription(
@@ -899,16 +913,15 @@ def require_valid_transcription(
 def media_page_count(media_path: Path) -> int | None:
     """Pages in an artifact's media, for the length floor.
 
-    An image is one page. A PDF's count comes from ``pdfinfo``
-    (poppler-utils, the package that also provides the PDF renderer the
-    vision engine uses). None when the count is unknown: another kind of
+    A PDF (`is_pdf`: by its content as well as its suffix, so a PDF under
+    an image name too) has the count ``pdfinfo`` gives (poppler-utils,
+    the package that also provides the PDF renderer the vision engine
+    uses). An image, a file with an image suffix whose content is not a
+    PDF, is one page. None when the count is unknown: another kind of
     file, or a PDF that pdfinfo cannot read or is not installed to read.
     """
-    suffix = media_path.suffix.lower()
-    if suffix in IMAGE_SUFFIXES:
-        return 1
-    if suffix != ".pdf":
-        return None
+    if not is_pdf(media_path):
+        return 1 if media_path.suffix.lower() in IMAGE_SUFFIXES else None
     try:
         result = subprocess.run(
             ["pdfinfo", str(media_path)],
