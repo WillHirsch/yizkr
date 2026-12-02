@@ -142,9 +142,10 @@ REQUIRED_CASES = (
     # A cohort-additions case. Like that module's other cases it runs
     # before any case that leaves untyped legacy items, and before the
     # write-query case writes a person of its people's name with no
-    # indexed binding, so first in its group. It is in this group, the
-    # shortest of the four that start at once, so that this group and the
-    # short group that then takes its stack still end near the longest.
+    # indexed binding, so first in its group. It is in this group, which
+    # without it was the shortest of the four that start at once, so that
+    # this group and the group that then takes its stack still end before
+    # the cohort group, the longest.
     Case(
         "write-query",
         "test_cohort_additions",
