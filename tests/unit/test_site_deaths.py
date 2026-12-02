@@ -1,8 +1,9 @@
 """The site's deaths on the person (ADR-0040 §6): a date of death of
 unknown value, the "died by" dates the shared derivation gives, each
 union's stated or derived end, a death's place on the timeline, the
-sources of a curator's dated death event that date none of it, and an
-unknown value on an artifact's page.
+sources of a curator's dated death event that none of its
+non-deprecated, time-valued dates cites, and an unknown value on an
+artifact's page.
 
 Every example comes from the fictional universe (docs/EXAMPLES.md): the
 1909 burial register's "Witwer der Cäcilie Löbig geb. Tarle", a
@@ -705,10 +706,11 @@ def cited(entry: str) -> list[str]:
 
 class TestACuratorsDatedDeathEvent:
     """Each source of a curator's dated death event that its type or its
-    principal's statements cite and none of its date statements does
-    shows "died (date not stated)" beside the event's dated row on the
-    timeline and under the date of death on its principal's page; a
-    source that dates the event shows with its date alone."""
+    principal's statements cite and none of its non-deprecated,
+    time-valued date statements does shows "died (date not stated)" beside
+    the event's dated row on its principal's timeline and under the date
+    of death on its principal's page; a source that dates the event shows
+    with its date alone."""
 
     def site(self, tmp_path, vocabulary, rows, dated=None):
         site, _ = build(

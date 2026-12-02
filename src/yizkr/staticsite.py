@@ -25,9 +25,10 @@ carry coordinates. A death event a curator makes that states no date
 shows as "died (date not stated)" with its sources on its principal's
 page and timeline (ADR-0040 Q5). One that states a date shows so too
 when its type or its principal's statements cite a source that none of
-its date statements at any rank but deprecated is stated in: with each
-such source, under the date of death on the page and beside the event's
-first dated row on the timeline, so that each source shows what it says.
+its date statements with a time value, at any rank but deprecated, is
+stated in: with each such source, under the date of death on the page
+and beside the event's first dated row on the timeline, so that each
+source shows what it says.
 
 A person page shows, beside each of the person's own values, its rank
 where that is preferred or deprecated, and lists each `stated in` block
@@ -3299,8 +3300,9 @@ class SiteBuilder:
         beside that person's first death entry: a dated date of death, or the
         point in time of a curator's death event they are the principal of
         (§6). The "died (date not stated)" of a curator's dated death event,
-        with its sources that date none of it (``dated``, by its principal's
-        QID, as ``dated_deaths`` gives them), shows beside the first of the
+        with its sources that none of its non-deprecated, time-valued date
+        statements cites (``dated``, by its principal's QID, as
+        ``dated_deaths`` gives them), shows beside the first of the
         event's own rows on its principal's timeline, before anything that
         stands beside a death entry there. Each union's end by an event (a
         divorce, ``other_ends``) stands among each partner's rows at the
