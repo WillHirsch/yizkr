@@ -6,7 +6,9 @@ pacing settings, the anomaly thresholds, the engine's CLI and its login,
 free disk space, the wiki a stage in range touches (a reachable stack, an
 instance with no kept-state marker), the LLM cache's folder and the PDF
 renderer. Each check returns the problems it finds, lines an operator can
-act on, and none raises them. The callers compose the checks, each in its
+act on, and none raises them; the trivial calls (call_problems) raise a
+subscription limit (llm.UsageLimitReached) and the other engine pauses
+their docstring names. The callers compose the checks, each in its
 own way. The scratch driver (yizkr.pipeline.scratch, whose module
 docstring gives the operator's account) refuses a run on the models, the
 pacing, the thresholds, the engine, the disk and the wiki, listed
@@ -17,7 +19,9 @@ that touches the wiki. The call estimate (yizkr.pipeline.estimate)
 refuses on the models, the pacing and the thresholds, reports the
 engine's and the disk's problems, refuses on the PDF renderer and the
 cache folder, and makes no call. Both raise scratch.PreflightFailed with
-the problems they refuse.
+the problems they refuse before anything is written; the driver refuses a
+stage whose later kept-state check fails with scratch.ScratchRefused,
+naming the stage.
 
 The trivial calls go to the engine directly, through a client made as the
 run's (llm.make_client), and never through the LLM cache, whose answer
