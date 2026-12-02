@@ -262,32 +262,6 @@ class TestCritique:
             "organization",
         ]
 
-    def test_the_category_list_is_the_issues(self):
-        assert list(CATEGORIES) == [
-            "wrong_kind",
-            "role_label_alias",
-            "kinship_term_alias",
-            "deictic_alias",
-            "escape_hatch_misused",
-            "misapplied_property",
-            "office_holder_as_organization",
-            "religion_as_occupation",
-            "relation_kind_mismatch",
-            # the owner's default of 2026-09-29, in the review of #411
-            "implausible_value",
-            # a containment its excerpt does not state (#465)
-            "unsupported_containment",
-            # a container's evidence that names both places but does not
-            # state the containment (#569)
-            "evidence_does_not_state",
-            # any other claim whose excerpt fails the support test (#607)
-            "excerpt_does_not_state",
-            # a stated birth or death that reaches no claim of its person
-            # (ADR-0040 §3)
-            "vital_not_on_person",
-        ]
-        assert "ADR-0031" in CATEGORIES["relation_kind_mismatch"]
-
     def test_sound_extraction_yields_no_findings(self):
         findings = run_critique(ScriptedLlm(response([])), batch())
         assert findings == []

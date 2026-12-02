@@ -212,8 +212,8 @@ class TimeValue(StrictModel):
     `precision` defaults to the finest field given. Fields finer than
     the declared precision are rejected: stating "month precision" while
     supplying a day means the claim narrows or pads what the source
-    says; both are forbidden (docs/MODELING.md, "Uncertainty and
-    time"). For decades use the first year (1890s -> year=1890,
+    says; both are forbidden.
+    For decades use the first year (1890s -> year=1890,
     precision=decade). Centuries are counted as Wikibase counts them:
     the 19th century is 1801-1900, so use its first year (19th century
     -> year=1801, precision=century); 1800 is in the 18th. The 1800s,
@@ -355,8 +355,8 @@ class UnknownValue(StrictModel):
     never a qualifier's; it carries the words that state the death or the
     burial as its excerpt. An unknown date of death carries no date, and
     no earliest date, latest date or circa, since the source states no
-    limit (ADR-0040 §2.2); an unknown place of burial keeps its burial's
-    own date, with the range or circa its source gives that date (Q3). A
+    limit; an unknown place of burial keeps its burial's
+    own date, with the range or circa its source gives that date. A
     blank field, "d. ?" or "date unknown" gives no claim at all."""
 
     type: Literal["unknown"] = "unknown"
@@ -419,7 +419,7 @@ class RegionPercent(StrictModel):
 
 
 class ArtifactRef(StrictModel):
-    """An artifact named by the SHA-1 of its media bytes (ADR-0010).
+    """An artifact named by the SHA-1 of its media bytes.
 
     The key is the content itself, so it does not depend on registration
     or on any instance. The writer resolves it to the artifact item that
@@ -515,7 +515,7 @@ def source_support_locators(support: SourceSupport) -> tuple[str, ...]:
 
 
 class SourceReference(StrictModel):
-    """Where the artifact asserts the claim (ADR-0003).
+    """Where the artifact asserts the claim.
 
     `artifact` names the source artifact by the SHA-1 of its media, and
     the writer resolves it to the artifact item at write time. The
@@ -586,7 +586,7 @@ class Qualifier(StrictModel):
 
 class JudgementNote(StrictModel):
     """The extractor's note on a judgement call a careful reader could
-    make differently (ADR-0035 §4): its category and one sentence in
+    make differently: its category and one sentence in
     English naming what was read, such as "the postmark '19.8.38' read as
     1938". Optional, and only for such a call: a fact without a note is
     not thereby certain. It is the extraction's own remark, never the
@@ -601,14 +601,13 @@ class Claim(StrictModel):
     """One source-attributed assertion.
 
     There is intentionally no `rank` field: pipeline writes are always
-    normal rank (ADR-0002). `confidence` is extractor metadata for review
+    normal rank. `confidence` is extractor metadata for review
     ordering; it is never written to the graph.
 
-    `curated` marks a claim (re)stated by the human reviewer — a value
-    correction or a curation flag from the review CSV. Curated claims
+    `curated` marks a claim (re)stated by the human reviewer. Curated claims
     keep their `stated in -> artifact` reference but carry no
     `inferred from extraction run` reference: process provenance is for
-    machine writes (ADR-0003), and this statement's process was a human.
+    machine writes, and this statement's process was a human.
     """
 
     subject: SubjectRef
@@ -693,7 +692,7 @@ class Claim(StrictModel):
 
 
 class ExtractionRunMetadata(StrictModel):
-    """Process provenance for the batch (ADR-0003).
+    """Process provenance for the batch.
 
     The writer mints one extraction-run item per batch from this and
     references every written statement to it.
@@ -858,15 +857,11 @@ STRUCTURED_KINDS = ("human", "place", "organization", "family")
 
 
 class EntityRecord(StrictModel):
-    """One document-scoped entity from the extraction's entity manifest
-    (ADR-0007).
+    """One document-scoped entity from the extraction's entity manifest.
 
     The manifest is produced by extraction's first turn and unifies
     every alias a document uses for an entity under one `id`; claims
-    refer to entities by these ids. `qid` is resolution state: the
-    reconcile/resolve steps set it when a human approves an equivalence
-    to an existing item, and the writer then attaches claims (and the
-    document's aliases) to that item instead of minting a duplicate.
+    refer to entities by these ids. `qid` is resolution state.
     """
 
     id: str = Field(min_length=1)
