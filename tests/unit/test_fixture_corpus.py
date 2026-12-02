@@ -25,7 +25,9 @@ read in the universe's terms; each merge clustering withholds (a
 conflicting cluster's confident component, and a `same` verdict a
 contradiction overrules) is recorded as expected, with its reason, by a
 strict xfail that asserts the merge, so it turns when clustering makes
-it. The confident components of ambiguous clusters
+it. So are the two it withholds from the container mentions extraction
+adds from the postcard's address (TestTheContainerMentionsInTheIdentityMap),
+which no trap sets. The confident components of ambiguous clusters
 merge (#568), which turned the two other such xfails. Clustering's
 adjudication asks the recorded engine of the corpus's ambiguous pairs,
 and it answers each by the verdict the corpus records for it
@@ -2207,6 +2209,45 @@ def _premise(holds: bool, what: str) -> None:
         raise RuntimeError(f"the xfail's premise no longer holds: {what}")
 
 
+class TestTheContainerMentionsInTheIdentityMap:
+    """The postcard's address puts its street in Stupfield, Victoria,
+    Australien, and extraction adds a mention for each container
+    (yizkr.pipeline.place_links). No trap sets them, but clustering
+    withholds two of their merges as it does a trap's, so each is
+    recorded the same way: a strict xfail that asserts the merge."""
+
+    @pytest.mark.xfail(
+        strict=True,
+        raises=AssertionError,
+        reason="the postcard's container mention merges with the export's "
+        "place of its name: the two share a name, but the postcard "
+        "writes their country Australien, which shares no key with the "
+        "export's Australia, so their containers differ and they link "
+        "by name alone (`key`, ambiguous). Adjudication says `same` of "
+        "the pair, but a verdict excuses only a date conflict on its own "
+        "pair, never a place's containers that differ (#587), so the "
+        "part falls back to its confident component. A place rule that "
+        "read Australien as Australia would merge them.",
+    )
+    @pytest.mark.parametrize("key", ["stupfield", "victoria"])
+    def test_the_postcards_container_merges_with_the_exports(
+        self, identity, key
+    ):
+        found = identity.of(key)
+        postcard, export = found[fc.LETTER], found[fc.EXPORT]
+        entry = identity.candidate(export)
+        _premise(
+            identity.verdict(entry, postcard, export) == verdicts.SAME,
+            "adjudication says the postcard's mention is the export's",
+        )
+        link, evidence = identity.pair(entry, postcard, export)
+        _premise(
+            link == clustering.AMBIGUOUS and evidence.startswith("key/"),
+            "the two link by name alone, their containers differing",
+        )
+        assert identity.cluster(postcard) == identity.cluster(export)
+
+
 # -- adjudication's recorded verdicts -----------------------------------------
 
 
@@ -2251,8 +2292,12 @@ class TestTheVerdicts:
     faithful model's, so `same` exactly when the two are one entity of
     the universe. Every pair asked is one of the four that make a trap's
     candidate cluster ambiguous (Klara's, Gustav's and Nicholas's people,
-    and Gustav and Florence's marriage) or of Klara's emigrations, asked
-    because two of the three give no date; and the namesakes never are:
+    and Gustav and Florence's marriage), of Klara's emigrations, asked
+    because two of the three give no date, or of the postcard's
+    container mentions Stupfield and Victoria, which extraction adds from
+    its address's record and which meet the export's places of their
+    names by name alone, since the postcard writes their country
+    Australien; and the namesakes never are:
     the Ursulas' and Florence's clusters conflict, and a conflicting
     cluster is never asked."""
 
