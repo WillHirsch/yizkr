@@ -66,6 +66,10 @@ file, which the site links to. It holds:
   label alone, an event of no person kind, a birth with no participant
   and the redirect a merge leaves (docs/PRIVACY.md, "Private site and
   filtered export");
+* a curator's death event of another Eugen's, dated 1909 by the burial
+  register, which states each of its statements, with its principal's
+  statement in the hypothetical register too, which dates the event only
+  by a misreading that a curator deprecated;
 * and two Eugen Löbigs, father and son, under one label.
 
 The site and the check read the whole stack. These cases run on the
@@ -740,8 +744,14 @@ def write_locators(f: Fixture) -> None:
 # Eugen's death as an event a curator makes, with Eugen its principal,
 # stating his cause of death and his age and dated 1909: an event is set
 # aside on the death evidence it states, so it gets no person page, and it
-# releases its principal. A death event that states a birth too, or whose
-# only cause of death a curator deprecated, is still a person.
+# releases its principal. The burial register states each of its
+# statements; the hypothetical register states the principal's too, and
+# dates the event only by a misreading, 1919, that a curator deprecated, so
+# it states the death without a date. A death event that states a birth
+# too, or whose only cause of death a curator deprecated, is still a
+# person.
+DEATH_DATED = 1909
+DEATH_MISREAD = 1919
 
 CAUSE = "Wassersucht"
 
@@ -766,11 +776,19 @@ def write_event_people(f: Fixture) -> None:
         "participant",
         f.item("mourned"),
         "burial",
+        "hypothetical",
         qualifiers=(("object_has_role", f.vocab("principal")),),
     )
     f.curated("death", "cause_of_death", text(CAUSE, "de"), "burial")
     f.curated("death", "age_at_death", string(AGED.value), "burial")
-    f.curated("death", "point_in_time", time_value(1909), "burial")
+    f.curated("death", "point_in_time", time_value(DEATH_DATED), "burial")
+    f.curated(
+        "death",
+        "point_in_time",
+        time_value(DEATH_MISREAD),
+        "hypothetical",
+        rank=DEPRECATED,
+    )
     f.curated(
         "born death", "cause_of_death", text(CAUSE, "de"), "hypothetical"
     )
@@ -1761,6 +1779,23 @@ def test_the_timeline_dates_each_assertion_with_its_range_and_source(site):
     assert undated("caecilie") == []
     assert not [e for e in entries if site.links("felix", root="") in e]
 
+    # a curator's death event: beside its dated row, the death with no date
+    # that the hypothetical register states, which its principal's
+    # statement cites and which dates it only by a deprecated misreading;
+    # the burial register, which dates it, shows with its date alone
+    mourned = entries_of(site, "mourned")
+    assert [visible(e) for e in mourned] == [
+        f"{DEATH_DATED} — {site.label('mourned')}, "
+        f"death{site.label('burial')}",
+        f"{site.label('mourned')}, {UNDATED_DEATH}"
+        f"{site.label('hypothetical')}",
+        f"{DEATH_MISREAD} — {site.label('mourned')}, "
+        f"death{site.label('hypothetical')}",
+    ]
+    assert site.cited("hypothetical", root="") in mourned[1]
+    assert site.cited("burial", root="") not in mourned[1]
+    assert undated("mourned") == []
+
     # the letter's end of the union by Rudolf's death: his derived "died
     # by" among his rows, and the end itself under "No date stated", as
     # nothing dates his death; Nina is never shown to have died
@@ -1833,6 +1868,14 @@ def test_a_person_page_shows_each_death_as_its_source_states_it(site):
     assert visible(event) == f"{UNDATED_DEATH}{site.label('hypothetical')}"
     for role in ("informant", "witness"):
         assert "date of death" not in described(site.person(taking_part(role)))
+
+    # a curator's dated death event shows on its principal's page the death
+    # the hypothetical register states with no date, never the event's date
+    # or the burial register that states it
+    (event,) = described(site.person("mourned"))["date of death"]
+    assert visible(event) == f"{UNDATED_DEATH}{site.label('hypothetical')}"
+    assert site.cited("hypothetical") in event
+    assert site.cited("burial") not in event
 
     # the run record counts the releases by cause over the whole stack, so
     # each count's floor is what this fixture adds: two deaths of unknown

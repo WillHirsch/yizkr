@@ -23,7 +23,12 @@ containment as of each date the source's `inception` statements give it
 (docs/PLACES.md, "Containment as an assertion"), and a map once places
 carry coordinates. A death event a curator makes that states no date
 shows as "died (date not stated)" with its sources on its principal's
-page and timeline (ADR-0040 Q5).
+page and timeline (ADR-0040 Q5). One that states a date shows so too
+when its type or its principal's statements cite a source that none of
+its date statements with a time value, at any rank but deprecated, is
+stated in: with each such source, under the date of death on the page
+and beside the event's first dated row on the timeline, so that each
+source shows what it says.
 
 A person page shows, beside each of the person's own values, its rank
 where that is preferred or deprecated, and lists each `stated in` block
@@ -646,6 +651,58 @@ WHERE {{
 }}
 """
 
+# every death event that states a date, for what its sources say of it with
+# no date on the person page and the timeline of the one who died: an item
+# with a `death` type read as UNDATED_DEATHS_QUERY reads it, and a row for
+# each `point in time`, `start time` or `end time` statement with a time
+# value at any rank but deprecated (?dating) and each source that statement
+# is stated in (?datingSource, unbound for one that cites none), so that
+# every death event is read by exactly one of the two queries. Its
+# participant statements, their sources and labels come as
+# UNDATED_DEATHS_QUERY's do, and the sources of its type statements as
+# ?typingSource. A source cited only on a deprecated date, or on a date of
+# unknown value, is no ?datingSource.
+DATED_DEATHS_QUERY = """\
+SELECT ?event ?part ?partRank ?value ?role ?principal
+       ?source ?sourceLabel ?typingSource ?typingSourceLabel ?datingSource
+WHERE {{
+  ?event p:{instance_of} ?typing .
+  ?typing ps:{instance_of}/{same_as}* wd:{death} ;
+          wikibase:rank ?typingRank .
+  FILTER(?typingRank != wikibase:DeprecatedRank)
+  VALUES ?dated {{ wd:{point_in_time} wd:{start_time} wd:{end_time} }}
+  ?dated wikibase:claim ?datedClaim ;
+         wikibase:statementValue ?datedValue .
+  ?event ?datedClaim ?dating .
+  ?dating ?datedValue ?datedNode ;
+          wikibase:rank ?datingRank .
+  ?datedNode wikibase:timeValue [] .
+  FILTER(?datingRank != wikibase:DeprecatedRank)
+  OPTIONAL {{ ?dating prov:wasDerivedFrom/pr:{stated_in} ?datingSource . }}
+  ?event p:{participant} ?part .
+  ?part wikibase:rank ?partRank .
+  OPTIONAL {{ ?part ps:{participant} ?value . }}
+  OPTIONAL {{
+    ?part pq:{object_has_role} ?role .
+    BIND(EXISTS {{ ?role {same_as}* wd:{principal} . }} AS ?principal)
+  }}
+  OPTIONAL {{
+    ?part prov:wasDerivedFrom/pr:{stated_in} ?source .
+    OPTIONAL {{
+      ?source rdfs:label ?sourceLabel .
+      FILTER(LANG(?sourceLabel) = "en")
+    }}
+  }}
+  OPTIONAL {{
+    ?typing prov:wasDerivedFrom/pr:{stated_in} ?typingSource .
+    OPTIONAL {{
+      ?typingSource rdfs:label ?typingSourceLabel .
+      FILTER(LANG(?typingSourceLabel) = "en")
+    }}
+  }}
+}}
+"""
+
 # how the person page and the timeline show a death its source gives no
 # date for, and a burial it gives no place for (ADR-0040 §2.2, Q3)
 UNDATED_DEATH = "died (date not stated)"
@@ -1109,17 +1166,82 @@ def qualifier_span(text: str) -> str:
 
 
 def participation(row: dict, roles: set[tuple[str, bool]]) -> Participation:
-    """A participant statement of UNDATED_DEATHS_QUERY's rows, as the
-    privacy module reads one: its value's QID (``UNKNOWN`` for an unknown
-    value or one that is no item, "" for none), its rank by its local
-    name, and `roles`, each role it states and whether it is
-    `principal`."""
+    """A participant statement of UNDATED_DEATHS_QUERY's or
+    DATED_DEATHS_QUERY's rows, as the privacy module reads one: its
+    value's QID (``UNKNOWN`` for an unknown value or one that is no item,
+    "" for none), its rank by its local name, and `roles`, each role it
+    states and whether it is `principal`."""
     value = cell(row, "value")
     item = re.search(r"/entity/(Q[1-9][0-9]*)$", value)
     return Participation(
         value=item.group(1) if item else UNKNOWN if value else "",
         rank=cell(row, "partRank").rsplit("#", 1)[-1],
         roles=frozenset(roles),
+    )
+
+
+def death_events(
+    rows: list[dict], typing_source: str
+) -> list[tuple[str, str, dict[str, str]]]:
+    """The rows of UNDATED_DEATHS_QUERY or DATED_DEATHS_QUERY as each death
+    event that is someone's own, in the order of their QIDs: its QID, its
+    principal, and the sources, each by its QID with its label, that its
+    type statements (the cell `typing_source`) and its principal's own
+    participant statements are stated in. The principal is the one its
+    participant statements name in the role `principal`
+    (``event_principal``, ADR-0035 §3.2), read with every deprecated
+    participant statement set aside; an informant or a witness who takes
+    part is never it, and an event that is nobody's own is left out. The
+    principal's own statements are those at any rank but deprecated that
+    name them in no role but `principal`."""
+    events: dict[str, dict] = {}
+    for row in rows:
+        event = events.setdefault(
+            qid_of(row, "event"), {"parts": {}, "kind": {}}
+        )
+        part = event["parts"].setdefault(
+            cell(row, "part"), {"row": row, "roles": set(), "sources": {}}
+        )
+        if "role" in row:
+            part["roles"].add(
+                (cell(row, "role"), cell(row, "principal") == "true")
+            )
+        for name, held in (
+            ("source", part["sources"]),
+            (typing_source, event["kind"]),
+        ):
+            if cell(row, name):
+                held[qid_of(row, name)] = cell(row, f"{name}Label")
+    found = []
+    for qid in sorted(events, key=natural_order):
+        parts = [
+            (participation(part["row"], part["roles"]), part["sources"])
+            for part in events[qid]["parts"].values()
+        ]
+        # a deprecated statement is set aside first, so that it can name no
+        # second principal and hide the death
+        principal = event_principal(
+            (each for each, _ in parts if each.rank != "DeprecatedRank"),
+            best_rank_only=False,
+        )
+        if principal is None:
+            continue
+        sources = dict(events[qid]["kind"])
+        for each, cited in parts:
+            if (
+                each.value == principal
+                and each.rank != "DeprecatedRank"
+                and all(is_principal for _, is_principal in each.roles)
+            ):
+                sources.update(cited)
+        found.append((qid, principal, sources))
+    return found
+
+
+def by_qid(sources: dict[str, str]) -> tuple[tuple[str, str], ...]:
+    """(QID, label) pairs in the order of their QIDs."""
+    return tuple(
+        sorted(sources.items(), key=lambda pair: natural_order(pair[0]))
     )
 
 
@@ -1928,6 +2050,9 @@ class SiteBuilder:
         undated = self.undated_deaths(
             self.run(self._instance_query(UNDATED_DEATHS_QUERY))
         )
+        dated = self.dated_deaths(
+            self.run(self._instance_query(DATED_DEATHS_QUERY))
+        )
         deaths = died_by.from_rows(self.run(self._library_query("died-by")))
         unions = self.unions(
             self.run(self._instance_query(UNIONS_QUERY)),
@@ -1961,6 +2086,9 @@ class SiteBuilder:
             for qid, deaths in undated.items()
             if qid in self.people
         }
+        dated = {
+            qid: deaths for qid, deaths in dated.items() if qid in self.people
+        }
 
         for row in people:
             qid = qid_of(row, "person")
@@ -1970,7 +2098,8 @@ class SiteBuilder:
                     row,
                     by_person.get(qid, []),
                     naming.get(qid, []),
-                    undated.get(qid, []),
+                    undated.get(qid, [])
+                    + [sources for _, sources in dated.get(qid, [])],
                     [u for u in unions if qid in u.partners],
                     origins=identity.get(qid, []),
                 ),
@@ -1987,7 +2116,7 @@ class SiteBuilder:
         self._write(
             "timeline.html",
             self.timeline_page(
-                timeline, undated, self.unknown_deaths(), unions
+                timeline, undated, self.unknown_deaths(), unions, dated=dated
             ),
         )
         self._write("timeline.json", self.timeline_feed(timeline))
@@ -2115,64 +2244,48 @@ class SiteBuilder:
         """UNDATED_DEATHS_QUERY's rows as the deaths each person is shown
         to have died, by their QID: for each death event that states no
         date, its sources as (QID, label) pairs, under its principal alone
-        (``event_principal``, ADR-0035 §3.2), the one its participant
-        statements name in the role `principal`, read with every
-        deprecated participant statement set aside; an informant or a
-        witness who takes part is never shown to have died, and an event
-        that is nobody's own is shown on no one's page. The sources are
-        those its type statements and its principal's own participant
-        statements are stated in, in the order of their QIDs; the events
-        come in the order of theirs."""
-        events: dict[str, dict] = {}
-        for row in rows:
-            event = events.setdefault(
-                qid_of(row, "event"), {"parts": {}, "kind": {}}
-            )
-            part = event["parts"].setdefault(
-                cell(row, "part"), {"row": row, "roles": set(), "sources": {}}
-            )
-            if "role" in row:
-                part["roles"].add(
-                    (cell(row, "role"), cell(row, "principal") == "true")
-                )
-            for name, held in (
-                ("source", part["sources"]),
-                ("kindSource", event["kind"]),
-            ):
-                if cell(row, name):
-                    held[qid_of(row, name)] = cell(row, f"{name}Label")
+        (``death_events``); an informant or a witness who takes part is
+        never shown to have died, and an event that is nobody's own is
+        shown on no one's page. The sources are those its type statements
+        and its principal's own participant statements are stated in, in
+        the order of their QIDs; the events come in the order of theirs."""
         deaths: dict[str, list[tuple[tuple[str, str], ...]]] = defaultdict(
             list
         )
-        for qid in sorted(events, key=natural_order):
-            parts = [
-                (participation(part["row"], part["roles"]), part["sources"])
-                for part in events[qid]["parts"].values()
-            ]
-            # a deprecated statement is set aside first, so that it can
-            # name no second principal and hide the death
-            principal = event_principal(
-                (each for each, _ in parts if each.rank != "DeprecatedRank"),
-                best_rank_only=False,
-            )
-            if principal is None:
-                continue
-            sources = dict(events[qid]["kind"])
-            for each, cited in parts:
-                if (
-                    each.value == principal
-                    and each.rank != "DeprecatedRank"
-                    and all(is_principal for _, is_principal in each.roles)
-                ):
-                    sources.update(cited)
-            deaths[principal].append(
-                tuple(
-                    sorted(
-                        sources.items(),
-                        key=lambda pair: natural_order(pair[0]),
-                    )
-                )
-            )
+        for _, principal, sources in death_events(rows, "kindSource"):
+            deaths[principal].append(by_qid(sources))
+        return dict(deaths)
+
+    def dated_deaths(
+        self, rows: list[dict]
+    ) -> dict[str, list[tuple[str, tuple[tuple[str, str], ...]]]]:
+        """DATED_DEATHS_QUERY's rows as what each person's dated death
+        events say of their death with no date, by the principal's QID, as
+        ``undated_deaths`` reads an event: for each such event, its QID and
+        the sources, as (QID, label) pairs in the order of their QIDs, that
+        its type statements and its principal's own participant statements
+        are stated in and none of the date statements the query reads is,
+        each with a time value at any rank but deprecated. A source that
+        dates the event shows with its date on the timeline instead, so an
+        event whose every source dates it gives nothing here. Sources are
+        told apart by the item a statement is stated in, so a page fragment
+        and its whole are two. The events come in the order of their
+        QIDs."""
+        dating: dict[str, set[str]] = defaultdict(set)
+        for row in rows:
+            if cell(row, "datingSource"):
+                dating[qid_of(row, "event")].add(qid_of(row, "datingSource"))
+        deaths: dict[str, list[tuple[str, tuple[tuple[str, str], ...]]]] = (
+            defaultdict(list)
+        )
+        for event, principal, sources in death_events(rows, "typingSource"):
+            undated = {
+                qid: label
+                for qid, label in sources.items()
+                if qid not in dating[event]
+            }
+            if undated:
+                deaths[principal].append((event, by_qid(undated)))
         return dict(deaths)
 
     def unions(
@@ -2782,8 +2895,10 @@ class SiteBuilder:
         order the statements query gives them, a date of death of unknown
         value as "died (date not stated)"; under the date of death too, each
         "died by" date the shared derivation gives (``derived_html``) and
-        each death event a curator makes of theirs that states no date
-        (``undated``, its sources as ``undated_deaths`` gives them); then
+        each "died (date not stated)" of a death event a curator makes of
+        theirs (``undated``, its sources as ``undated_deaths`` gives them
+        for an event that states no date, and as ``dated_deaths`` does for
+        one that states a date, whose date itself is not shown here); then
         the unions they take part in (``union_html``), the artifacts
         that name them, and, when ``origins`` is given, the identity
         origins the graph records for them (``identity_html``)."""
@@ -3171,6 +3286,9 @@ class SiteBuilder:
         undated: dict[str, list[tuple[tuple[str, str], ...]]] | None = None,
         unknown: dict[str, list[tuple[tuple[str, str], ...]]] | None = None,
         unions: list[UnionShown] | None = None,
+        *,
+        dated: dict[str, list[tuple[str, tuple[tuple[str, str], ...]]]]
+        | None = None,
     ) -> str:
         """The timeline: every dated row of the person-timeline query, under
         its year, each with its source, and among a person's rows, at its date,
@@ -3181,20 +3299,38 @@ class SiteBuilder:
         death, stated or derived (``unions``, ``union_ends``; §2.6), shows
         beside that person's first death entry: a dated date of death, or the
         point in time of a curator's death event they are the principal of
-        (§6). Each union's end by an event (a divorce, ``other_ends``)
-        stands among each partner's rows at the event's date, with its
-        sources. Then, under "No date stated", each of those that has no
-        such entry to stand beside or date, and each death event a curator
-        makes that states no date (``undated``, as ``undated_deaths`` gives
-        them), by the name of the one it is about."""
+        (§6). The "died (date not stated)" of a curator's dated death event,
+        with its sources that none of its non-deprecated, time-valued date
+        statements cites (``dated``, by its principal's QID, as
+        ``dated_deaths`` gives them), shows beside the first of the
+        event's own rows on its principal's timeline, before anything that
+        stands beside a death entry there. Each union's end by an event (a
+        divorce, ``other_ends``) stands among each partner's rows at the
+        event's date, with its sources. Then, under "No date stated", each
+        of those that has no such entry to stand beside or date, and each
+        death event a curator makes that states no date (``undated``, as
+        ``undated_deaths`` gives them), by the name of the one it is
+        about."""
+
+        def died(qid: str, sources: tuple[tuple[str, str], ...]) -> str:
+            # "died (date not stated)" with its sources, after the link to
+            # the page of the one who died
+            return (
+                f'<a href="people/{esc(qid)}.html">{esc(self._name(qid))}'
+                "</a>, " + self.undated_death_html(sources, root="")
+            )
+
+        # each dated death event's "died (date not stated)", by its
+        # principal and the event
+        of_event = {
+            (qid, event): died(qid, sources)
+            for qid, deaths in (dated or {}).items()
+            for event, sources in deaths
+        }
         beside: dict[str, list[str]] = defaultdict(list)
         for qid, deaths in (unknown or {}).items():
             for sources in deaths:
-                beside[qid].append(
-                    f'<a href="people/{esc(qid)}.html">'
-                    f"{esc(self._name(qid))}"
-                    "</a>, " + self.undated_death_html(sources, root="")
-                )
+                beside[qid].append(died(qid, sources))
         undated_ends: list[str] = []
         for union in unions or []:
             for qid, entry in self.union_ends(union):
@@ -3282,6 +3418,9 @@ class SiteBuilder:
                     f"{qualifier_span(self.timeline_qualifiers(row))} — "
                     f"{link}{what}" + source + "</div>"
                 )
+            own = of_event.pop((person, qid_of(row, "event")), None)
+            if own is not None:
+                body.append(f'<div class="entry">{own}</div>')
             if is_death(row):
                 # a death its source states without its date, and a union
                 # ended by the death, beside a dated death of the same
@@ -3308,6 +3447,7 @@ class SiteBuilder:
                     for qid in sorted(beside, key=natural_order)
                     for entry in beside[qid]
                 ),
+                *((entry, "") for entry in of_event.values()),
                 *((entry, "") for entry in undated_ends),
             ]
         )
