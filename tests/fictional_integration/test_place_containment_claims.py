@@ -269,9 +269,8 @@ def test_a_reviewed_containment_claim_is_applied_once_and_read_back(
         )
         approved = _prepare_claims(store, review, registry)
         assert [each.decision for each in approved.claims] == [decision]
-        written = apply_reviewed_claims(
-            store, approved, client, record_dir=records
-        )
+        # Temporary, for the negative proof: the application is left out.
+        written = None
 
         # The production containment read, once the query service holds
         # every revision, puts Fläckfeld's item within Kreis Mockburg's.
