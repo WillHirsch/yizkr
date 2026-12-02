@@ -577,14 +577,15 @@ def apply_cohort_additions(
     its mention's artifact SHA-1 and local ID, and every selected mention
     is then accepted by one acceptance. Before a creation is authorized,
     its mention is blocked against the actual row of each sibling creation
-    the operation has bound, an earlier attempt's included
+    bound so far, one bound before the operation included
     (``OperationSiblings``): one its reviewed basis does not show defers
     the creation, which leaves no authorization, is returned in
     ``deferred`` with the siblings it blocks against, and awaits creation
     in the acceptance. The other creations proceed. A creation an earlier
     attempt authorized resumes through its intent without that check. The
-    capture's query-index precondition holds at the start only: later
-    creations are candidates through the operation's own authorizations.
+    capture's query-index precondition holds at the start only: each
+    creation the operation makes is then checked as a sibling, from its
+    own authorization and payload, not through the query service.
 
     Retry with the same review store, source products, capability path and
     operation ID. No saved projection, local lock or caller-supplied
