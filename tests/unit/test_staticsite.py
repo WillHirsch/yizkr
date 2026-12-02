@@ -53,11 +53,12 @@ from tests.unit.test_privacy import (
     EXCLUDED,
     birth_rows,
 )
-from yizkr import disagreement
+from yizkr import cli, disagreement
 from yizkr.backup import exclusion_report
 from yizkr.core import sparql
 from yizkr.core.config import Config
 from yizkr.core.dates import UnsupportedDate
+from yizkr.core.exits import EXIT_REFUSED
 from yizkr.core.privacy import (
     BIRTHS_QUERY,
     ended_by_death_query,
@@ -66,8 +67,17 @@ from yizkr.core.privacy import (
     people_selection,
 )
 from yizkr.model.schema import load_manifest, read_manifest_data
+from yizkr.pipeline.rundir import RunDir
+from yizkr.pipeline.scratchwrite import run_alerts
 from yizkr.queries.publish import load_templates, prefix_block, render
-from yizkr.staticsite import SiteBuilder, format_time, ordinal, visible
+from yizkr.staticsite import (
+    RunAlerts,
+    SiteBuilder,
+    format_time,
+    natural_order,
+    ordinal,
+    visible,
+)
 
 
 @pytest.fixture(scope="module")
@@ -453,7 +463,7 @@ CONTAINED = containment_rows(
 )
 
 
-def build(tmp_path, vocabulary, responses):
+def build(tmp_path, vocabulary, responses, alerts=None):
     calls = []
 
     def run(query: str):
@@ -464,7 +474,11 @@ def build(tmp_path, vocabulary, responses):
         return []
 
     builder = SiteBuilder(
-        config(), tmp_path / "site", run=run, vocabulary=vocabulary
+        config(),
+        tmp_path / "site",
+        run=run,
+        vocabulary=vocabulary,
+        alerts=alerts,
     )
     summary = builder.build()
     return tmp_path / "site", summary
@@ -3614,7 +3628,7 @@ class TestAnUndatedDeath:
             config(), tmp_path / "site", run=run, vocabulary=vocabulary
         ).build()
         properties, items = vocabulary
-        (query,) = [q for q in calls if "?kindSource" in q]
+        (query,) = [q for q in calls if "?kindSourceLabel" in q]
         assert "wdt:" not in UNDATED_DEATHS_QUERY
         typing = properties["instance_of"]
         compact = " ".join(query.split())
@@ -5123,3 +5137,522 @@ class TestTheFrame:
                 in frame
             )
             assert ("development-stage scratch run" in text) is bool(scratch)
+
+
+# -- the queues and the anomalies ------------------------------------------
+#
+# Each queue as its query gives it: Gustav Löbig's birth as the 1938 extract
+# gives it and his nickname as the 2011 booklet gives it, the family's hat
+# shop and the year the 1912 directory says it was founded, and the
+# interview's own word for the shop, "hat shop", as its type hint. Items in
+# the Q14xx range, the queue's run items Q1421 and Q1422.
+
+FIRM, DIRECTORY, UNHINTED = "Q1411", "Q1412", "Q1413"
+FIRST_RUN, SECOND_RUN = "Q1421", "Q1422"
+WIKI = "http://wikibase.example/wiki"
+(FOUNDED,) = u.about("zum-blauen-hut", "start_time")
+GUSTL = nickname("family-booklet-2011")
+HAT_SHOP = "hat shop"
+LABELS = {
+    GUSTAV_LOEBIG: UNIVERSE["gustav-loebig"].label,
+    FIRM: UNIVERSE["zum-blauen-hut"].label,
+    UNHINTED: UNIVERSE["brunnenring-35"].label,
+}
+
+
+def queued(
+    st: str,
+    subject: str,
+    prop: str,
+    value: dict,
+    source: str,
+    run: str,
+    **cells: dict,
+) -> dict:
+    """A row of QUEUE_RUNS_QUERY: the under-witnessed statement `st` of
+    `subject` on the manifest property `prop`, with `value`, stated in
+    `source`, and one process item its run references name, `run`;
+    `cells` are its other cells, by name."""
+    return {
+        "statement": uri(f"statement/{st}"),
+        "subject": uri(subject),
+        "subjectLabel": literal(LABELS[subject]),
+        "propertyLabel": literal(MANIFEST_PROPERTIES[prop].label),
+        "value": value,
+        "source": uri(source),
+        "queueRun": uri(run),
+        **cells,
+    }
+
+
+BORN = GUSTAVS_BIRTHS["birth-extract-1938"].value
+# Gustav's birth cites the first run, the firm's founding the second, and
+# his nickname both
+QUEUED = [
+    queued(
+        f"{GUSTAV_LOEBIG}-born",
+        GUSTAV_LOEBIG,
+        "date_of_birth",
+        time_literal(
+            f"+{BORN.year:04d}-{BORN.month:02d}-{BORN.day:02d}T00:00:00Z"
+        ),
+        SOURCED["birth-extract-1938"],
+        FIRST_RUN,
+        precision=literal("11"),
+    ),
+    queued(
+        f"{FIRM}-founded",
+        FIRM,
+        "start_time",
+        time_literal(f"+{FOUNDED.value.year}-01-01T00:00:00Z"),
+        DIRECTORY,
+        SECOND_RUN,
+        precision=literal("9"),
+    ),
+    *(
+        queued(
+            f"{GUSTAV_LOEBIG}-gustl",
+            GUSTAV_LOEBIG,
+            "nickname",
+            {"type": "literal", "value": GUSTL.value, "xml:lang": "en"},
+            GUSTLS_BOOKLET,
+            run,
+        )
+        for run in (SECOND_RUN, FIRST_RUN)
+    ),
+]
+
+
+def table_rows(markup: str) -> list[list[str]]:
+    """The cells of each row of `markup`'s tables, header rows left out."""
+    rows = [
+        re.findall(r"<td>(.*?)</td>", row)
+        for row in re.findall(r"<tr>(.*?)</tr>", markup)
+    ]
+    return [cells for cells in rows if cells]
+
+
+def shown_rows(markup: str) -> list[list[str]]:
+    """What a reader sees of each cell of each row of `markup`'s tables."""
+    return [list(map(visible, row)) for row in table_rows(markup)]
+
+
+def wiki_link(qid: str) -> str:
+    """How a queue page links an entity the site builds no page for."""
+    return f'<a href="{WIKI}/Special:EntityPage/{qid}">'
+
+
+class TestTheQueues:
+    """The queue pages list what the query library's review queues and
+    the identity origins give, each row linked to its entity: a person's
+    page, an artifact's, or else the entity in the wiki."""
+
+    @staticmethod
+    def site(tmp_path, vocabulary, responses: dict):
+        """The site built over Gustav's roster and his sources'
+        artifacts, and `responses`, by their markers."""
+        return build(
+            tmp_path,
+            vocabulary,
+            {
+                "GROUP_CONCAT(DISTINCT ?alias": GUSTAVS_ROSTER,
+                "?kind wdt:": SOURCED_ARTIFACTS,
+                **responses,
+            },
+        )
+
+    def test_each_statement_is_listed_under_each_process_item_it_names(
+        self, tmp_path, vocabulary
+    ):
+        site, summary = self.site(
+            tmp_path,
+            vocabulary,
+            {
+                "?queueRun": QUEUED,
+                "?stageStarted": run_rows(
+                    FIRST_RUN,
+                    EXTRACTION,
+                    OWN_STAGE,
+                    kind="batch-write-context",
+                    unratified="true",
+                    scratch=SCRATCH_RUN,
+                ),
+            },
+        )
+        page = (site / "under-witnessed.html").read_text()
+        groups = headed(page, "h2")
+        # each process item described from its own statements, as a person
+        # page describes it, and one that states none as stating nothing
+        assert list(groups) == [
+            f"process {FIRST_RUN}: machine-extracted, unratified scratch "
+            f"run {SCRATCH_RUN}; model {MODEL}; extraction started "
+            "2026-10-06",
+            f"process {SECOND_RUN}: {NOT_SAYING}; no model recorded; "
+            "no start recorded",
+        ]
+        first, second = groups.values()
+        # Gustav is badged as his own page badges him
+        gustav = f"{LABELS[GUSTAV_LOEBIG]} possibly living"
+        firm = LABELS[FIRM]
+        extract = title("birth-extract-1938")
+        assert shown_rows(first) == [
+            [gustav, "date of birth", f"{BORN.year}-01-07", extract],
+            [gustav, "nickname", GUSTL.value, GUSTLS_BOOKLET],
+        ]
+        assert shown_rows(second) == [
+            [gustav, "nickname", GUSTL.value, GUSTLS_BOOKLET],
+            [firm, "start time", str(FOUNDED.value.year), DIRECTORY],
+        ]
+        # a person links to their page, an artifact to its own, and any
+        # other entity to the wiki
+        (born, _) = table_rows(first)
+        assert born[0].startswith(f'<a href="people/{GUSTAV_LOEBIG}.html">')
+        extract_qid = SOURCED["birth-extract-1938"]
+        assert (
+            born[3] == f'<a href="artifacts/{extract_qid}.html">{extract}</a>'
+        )
+        (_, founded) = table_rows(second)
+        assert founded[0].startswith(wiki_link(FIRM))
+        assert founded[3].startswith(wiki_link(DIRECTORY))
+        assert f'<q lang="en">{GUSTL.value}</q>' in second
+        # the nickname is one statement, listed twice
+        assert "3 statements under 2 process items" in page
+        assert summary["queues"]["under_witnessed"] == 3
+        queues = visible((site / "queues.html").read_text())
+        assert "Under-witnessed statements (3 statements)" in queues
+
+    def test_an_unreferenced_statement_is_listed(self, tmp_path, vocabulary):
+        named = MANIFEST_PROPERTIES["referred_to_as"].label
+        site, summary = self.site(
+            tmp_path,
+            vocabulary,
+            {
+                "?anyReference": [
+                    {
+                        "entity": uri(FIRM),
+                        "entityLabel": literal(LABELS[FIRM]),
+                        "propertyLabel": literal(named),
+                        "statement": uri(f"statement/{FIRM}-named"),
+                    }
+                ]
+            },
+        )
+        page = (site / "unreferenced.html").read_text()
+        assert shown_rows(page) == [[LABELS[FIRM], named, f"{FIRM}-named"]]
+        ((entity, _, _),) = table_rows(page)
+        assert entity.startswith(wiki_link(FIRM))
+        assert summary["queues"]["unreferenced"] == 1
+
+    def test_each_type_hint_links_its_example(self, tmp_path, vocabulary):
+        site, summary = self.site(
+            tmp_path,
+            vocabulary,
+            {
+                "?typeHint": [
+                    {
+                        "typeHint": literal(hint),
+                        "entities": literal(entities),
+                        "artifacts": literal("1"),
+                        "example": uri(example),
+                        "exampleLabel": literal(LABELS[example]),
+                    }
+                    for hint, entities, example in (
+                        (HAT_SHOP, "2", FIRM),
+                        ("", "1", UNHINTED),
+                    )
+                ]
+            },
+        )
+        page = (site / "unclassified.html").read_text()
+        assert shown_rows(page) == [
+            [HAT_SHOP, "2", "1", LABELS[FIRM]],
+            ["no type hint", "1", "1", LABELS[UNHINTED]],
+        ]
+        assert [row[3] for row in table_rows(page)] == [
+            f"{wiki_link(FIRM)}{LABELS[FIRM]}</a>",
+            f"{wiki_link(UNHINTED)}{LABELS[UNHINTED]}</a>",
+        ]
+        assert summary["queues"]["unclassified"] == 2
+
+    def test_a_queue_the_query_service_does_not_answer_says_so(
+        self, tmp_path, vocabulary, caplog
+    ):
+        # the queue over a whole corpus outlasts the client's wait; the
+        # rest of the site is built
+        def run(query: str) -> list[dict]:
+            if "?queueRun" in query:
+                raise sparql.SparqlError("TimeoutException")
+            if "?anyReference" in query:
+                raise TimeoutError("timed out")
+            return []
+
+        summary = SiteBuilder(
+            config(), tmp_path / "site", run=run, vocabulary=vocabulary
+        ).build()
+        site = tmp_path / "site"
+        for name in ("under-witnessed", "unreferenced"):
+            assert "did not answer" in (site / f"{name}.html").read_text()
+        assert "did not answer" not in (site / "unclassified.html").read_text()
+        assert summary["queues"] == {
+            "under_witnessed": None,
+            "unreferenced": None,
+            "unclassified": 0,
+            "new_singletons": 0,
+        }
+        assert "the under-witnessed queue is not listed" in caplog.text
+        queues = visible((site / "queues.html").read_text())
+        assert "Unreferenced statements (its query was not answered)" in (
+            queues
+        )
+        assert (site / "timeline.html").is_file()
+
+
+OTHER_RUN = "20261001-080000"
+
+
+class TestNewSingletons:
+    """The new singletons are the identity origins whose method is
+    `identity_singleton` and that record no human confirmation, and, where
+    the graph names scratch runs, whose original run is one of them, taken
+    from the identity-provenance rows the build reads once."""
+
+    ROWS = [
+        *placed(FLOERBURG, "singleton", "place"),
+        *placed(RAHEL, "singleton", "human"),
+        # a person confirmed this one
+        *reviewed(BLUE_HAT, "singleton", "Q895", "2026-10-24T16:20:00Z"),
+        # another method's
+        *placed(BRUNNENRING_35, "unclustered", "place"),
+        # another run's
+        *origin_rows(
+            REGISTRY,
+            "singleton",
+            MAP_RECORD,
+            kind="organization",
+            mapHash=MAP,
+            unratified="true",
+            originRun=OTHER_RUN,
+        ),
+    ]
+
+    @pytest.mark.parametrize(
+        ("scratch", "listed"),
+        [
+            ([], [FLOERBURG, RAHEL, REGISTRY]),
+            ([RUN], [FLOERBURG, RAHEL]),
+        ],
+    )
+    def test_an_unconfirmed_singleton_origin_is_listed(
+        self, tmp_path, vocabulary, scratch, listed
+    ):
+        site, summary = build(
+            tmp_path,
+            vocabulary,
+            {
+                "GROUP_CONCAT(DISTINCT ?alias": IDENTITY_ROSTER,
+                "?confirmedAt": self.ROWS,
+                "SELECT DISTINCT ?run": [
+                    {"run": literal(run)} for run in scratch
+                ],
+            },
+        )
+        page = (site / "new-singletons.html").read_text()
+        entities = headed(page, "h3")
+        assert list(entities) == sorted(
+            (f"{IDENTIFIED[qid]} ({qid})" for qid in listed),
+            key=natural_order,
+        )
+        for markup in entities.values():
+            (entry,) = origin_entries(markup)
+            assert entry.startswith("singleton identity origin")
+            assert "not confirmed by a person" in entry
+        # a person links to their page, any other entity to the wiki
+        heads = {
+            visible(head): head for head in re.findall(r"<h3>(.*?)</h3>", page)
+        }
+        assert heads[f"{IDENTIFIED[RAHEL]} ({RAHEL})"].startswith(
+            f'<a href="people/{RAHEL}.html">'
+        )
+        assert heads[f"{IDENTIFIED[FLOERBURG]} ({FLOERBURG})"].startswith(
+            wiki_link(FLOERBURG)
+        )
+        assert summary["queues"]["new_singletons"] == len(listed)
+        assert (RUN in visible(page.split("</h1>")[1].split("</p>")[0])) is (
+            bool(scratch)
+        )
+
+
+# fictional alerts: a document's transcription judged sparse three times,
+# on an output the cache answered, then on one the engine answered in the
+# run, then on a reused one; its batch with no claims, on a reused output;
+# the run's own check of its thresholds; and a registration flag on an
+# artifact registered under the title of an item with no hash
+DOCUMENT, FLAGGED = "0123456789ab", "fedcba987654"
+ALERTED_RUN = "20261006-090000"
+UNHASHED = "Q1431"
+
+
+def raise_alerts(run: RunDir) -> None:
+    for carried in (True, False, True):
+        run.alert(
+            stage="transcription",
+            check="transcription-sparse",
+            subject=DOCUMENT,
+            value=12,
+            carried=carried,
+            kind="pdf",
+            limit=40,
+        )
+    run.alert(
+        stage="extraction",
+        check="zero-claims",
+        subject=DOCUMENT,
+        value=1800,
+        carried=True,
+        kind="pdf",
+    )
+    run.alert(
+        stage="run",
+        check="anomaly-config",
+        subject="",
+        value=True,
+        carried=False,
+    )
+    run.alert(
+        stage="write",
+        check="unhashed-title",
+        subject=FLAGGED,
+        value=True,
+        carried=False,
+        kind="media",
+        artifact=SOURCED["birth-extract-1938"],
+        others=[UNHASHED],
+    )
+
+
+class TestTheAnomalyPage:
+    """The anomaly page shows the alerts of the run it is given, each
+    finding (a document or the run, a stage and a check) once, new when
+    any of its alerts is new, as the run report counts them, and names the
+    run; given none, it says no run was named."""
+
+    @staticmethod
+    def alerted(tmp_path) -> RunAlerts:
+        run = RunDir(tmp_path / "runs" / ALERTED_RUN)
+        raise_alerts(run)
+        return run_alerts(run)
+
+    def site(self, tmp_path, vocabulary, alerts, scratch=()):
+        return build(
+            tmp_path,
+            vocabulary,
+            {
+                "GROUP_CONCAT(DISTINCT ?alias": GUSTAVS_ROSTER,
+                "?kind wdt:": SOURCED_ARTIFACTS,
+                "SELECT DISTINCT ?run": [
+                    {"run": literal(run)} for run in scratch
+                ],
+            },
+            alerts=alerts,
+        )
+
+    def test_each_finding_is_counted_once(self, tmp_path, vocabulary):
+        site, summary = self.site(tmp_path, vocabulary, self.alerted(tmp_path))
+        page = (site / "anomalies.html").read_text()
+        extract = title("birth-extract-1938")
+        assert shown_rows(page) == [
+            ["the run", "", "run", "anomaly-config", "new", "1", "true", ""],
+            [
+                DOCUMENT,
+                "pdf",
+                "extraction",
+                "zero-claims",
+                "carried",
+                "1",
+                "1800",
+                "",
+            ],
+            [
+                DOCUMENT,
+                "pdf",
+                "transcription",
+                "transcription-sparse",
+                "new",
+                "3",
+                "12 (limit 40)",
+                "",
+            ],
+            [
+                FLAGGED,
+                "media",
+                "write",
+                "unhashed-title",
+                "new",
+                "1",
+                "true",
+                f"{extract}, {UNHASHED}",
+            ],
+        ]
+        # the items a flag names, an artifact to its page and an item with
+        # no page to the wiki
+        items = table_rows(page)[-1][-1]
+        extract_qid = SOURCED["birth-extract-1938"]
+        assert f'<a href="artifacts/{extract_qid}.html">' in items
+        assert wiki_link(UNHASHED) in items
+        assert f"run {ALERTED_RUN}" in visible(page)
+        assert "4 findings (3 new, 1 carried) from 6 alerts" in visible(page)
+        assert summary["anomaly_findings"] == 4
+        queues = visible((site / "queues.html").read_text())
+        assert f"Anomalies (4 findings of run {ALERTED_RUN})" in queues
+
+    def test_the_page_names_its_run_beside_the_one_the_header_names(
+        self, tmp_path, vocabulary
+    ):
+        # the run kept an earlier run's writes, whose items the graph holds
+        site, _ = self.site(
+            tmp_path, vocabulary, self.alerted(tmp_path), scratch=[OTHER_RUN]
+        )
+        page = (site / "anomalies.html").read_text()
+        notice = re.search(r'<p class="scratch">(.*?)</p>', page).group(1)
+        assert OTHER_RUN in notice and ALERTED_RUN not in notice
+        body = visible(page.split("</h1>", 1)[1])
+        assert f"the anomaly alerts of run {ALERTED_RUN}" in body
+        assert f"writes of {OTHER_RUN}, not of run {ALERTED_RUN}" in body
+
+    def test_a_run_with_no_alerts_has_no_findings(self, tmp_path, vocabulary):
+        site, summary = self.site(
+            tmp_path, vocabulary, RunAlerts(run=ALERTED_RUN)
+        )
+        page = visible((site / "anomalies.html").read_text())
+        assert f"the anomaly alerts of run {ALERTED_RUN}" in page
+        assert "0 findings (0 new, 0 carried) from 0 alerts" in page
+        assert summary["anomaly_findings"] == 0
+
+    def test_with_no_run_named_the_page_says_so(self, tmp_path, vocabulary):
+        site, summary = self.site(tmp_path, vocabulary, None)
+        page = (site / "anomalies.html").read_text()
+        assert "No run was named" in page
+        assert "<table>" not in page
+        assert summary["anomaly_findings"] is None
+        queues = visible((site / "queues.html").read_text())
+        assert "Anomalies (no run named)" in queues
+
+    def test_publish_site_refuses_a_run_it_cannot_find(self, tmp_path, capsys):
+        # a run the runs directory does not hold is refused before the
+        # site is built, never replaced by no run or by another
+        (tmp_path / "runs").mkdir()
+        out = tmp_path / "site"
+        status = cli.main(
+            [
+                "publish-site",
+                "--out",
+                str(out),
+                "--run",
+                ALERTED_RUN,
+                "--runs",
+                str(tmp_path / "runs"),
+            ]
+        )
+        assert status == EXIT_REFUSED
+        assert ALERTED_RUN in capsys.readouterr().err
+        assert not out.exists()

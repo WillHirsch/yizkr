@@ -398,10 +398,19 @@ def cmd_reconcile_places(args) -> int:
 
 
 def cmd_publish_site(args) -> int:
+    from yizkr.pipeline.rundir import RunDir
+    from yizkr.pipeline.scratchwrite import run_alerts
     from yizkr.staticsite import publish_site
 
+    # the anomaly page shows the alerts of the run --run names, found as
+    # the scratch commands find one; with none, it says no run was named
+    alerts = (
+        None
+        if args.run is None
+        else run_alerts(RunDir(_scratch_run_dir(args)))
+    )
     summary = publish_site(
-        Config.load(args.env_file), args.out, clean=args.clean
+        Config.load(args.env_file), args.out, clean=args.clean, alerts=alerts
     )
     print(json.dumps(summary, indent=2))
     print(
@@ -1573,6 +1582,22 @@ def build_parser() -> argparse.ArgumentParser:
         "--clean",
         action="store_true",
         help="remove the output directory first",
+    )
+    from yizkr.pipeline import scratch
+
+    p.add_argument(
+        "--run",
+        metavar="RUN",
+        help="the scratch run whose anomaly alerts the anomaly page shows: "
+        "a run id in --runs, a run directory, or `latest`; with none, the "
+        "page says that no run was named",
+    )
+    p.add_argument(
+        "--runs",
+        type=Path,
+        default=scratch.DEFAULT_RUNS,
+        help=f"the runs directory (default {scratch.DEFAULT_RUNS}); a run "
+        "is named by its id there, or by its directory's path",
     )
     p.set_defaults(func=cmd_publish_site)
 
