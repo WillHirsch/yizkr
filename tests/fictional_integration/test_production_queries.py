@@ -1836,22 +1836,6 @@ def review_queue_checks(fictional_client, graph):
 # of the under-witnessed query, and main's query as a negative control,
 # must fail the case's checks; the next commit removes this harness.
 MAIN_QUERY = """\
-# Under-witnessed machine statements — the reappraisal QUEUE (ADR-0023), the
-# structural COMPLEMENT of the disagreement report. This is NOT a defect
-# report and NOT a contentiousness ranking: it lists machine-written
-# statements that entered with LOW SCRUTINY — a single stated-in source and
-# no curator statement beside them on the same subject+property — so a
-# reviewer can re-appraise them. It measures UNDER-WITNESSING, which can
-# invert true contentiousness (a crisp single-source read looks high-priority;
-# a corroborated coin-flip looks low), and it cannot see predicate-axis doubt.
-# Coexistence is a healthy resting state (ADR-0002): a well-witnessed or
-# curator-touched value is deliberately absent. Bulk-accepted writes are the
-# sharpest subset; that disposition lives in the reviewed CSV and MediaWiki
-# history (ADR-0023), not the graph. One row per statement: two same-value
-# statements that differ by a qualifier are two assertions (ADR-0002). A time
-# value carries its stated precision (display must never pad or narrow).
-# Scope it by adding a VALUES filter, e.g.
-# `VALUES ?prop { wd:{P:birth_name} wd:{P:married_name} }` for the name case.
 SELECT DISTINCT ?statement ?subject ?subjectLabel ?propertyLabel
        ?value ?valueLabel ?precision ?source
 WHERE {
@@ -1861,18 +1845,12 @@ WHERE {
   FILTER(LANG(?propertyLabel) = "en")
   ?subject ?p ?statement .
   ?statement ?ps ?value .
-  # machine-written: this statement is derived from an extraction run
   ?statement prov:wasDerivedFrom/pr:{P:inferred_from_extraction_run} ?run .
-  # under-corroborated: exactly one distinct stated-in source (no agreeing
-  # second source has been added, cf. writer's additional-source path)
   ?statement prov:wasDerivedFrom/pr:{P:stated_in} ?source .
   FILTER NOT EXISTS {
     ?statement prov:wasDerivedFrom/pr:{P:stated_in} ?source2 .
     FILTER(?source2 != ?source)
   }
-  # no curator sibling: a human write carries NO extraction-run reference
-  # (ADR-0003), so a curator statement on the same subject+property would
-  # count as a witness — its absence is what makes this one under-witnessed
   FILTER NOT EXISTS {
     ?subject ?p ?curatorSt .
     FILTER(?curatorSt != ?statement)
@@ -1881,7 +1859,6 @@ WHERE {
         ?anyRun .
     }
   }
-  # stated precision for time values (a bare year is not 1 January)
   OPTIONAL {
     ?prop wikibase:statementValue ?psv .
     ?statement ?psv ?valueNode .
