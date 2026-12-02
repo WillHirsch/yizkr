@@ -581,8 +581,9 @@ def apply_cohort_additions(
     (``OperationSiblings``): one its reviewed basis does not show defers
     the creation, which leaves no authorization, is returned in
     ``deferred`` with the siblings it blocks against, and awaits creation
-    in the acceptance. The other creations proceed. A creation an earlier
-    attempt authorized resumes through its intent without that check. The
+    in the acceptance. The other creations proceed. A creation already
+    authorized, by an earlier attempt or by an unfinished application of
+    another scope, resumes through its intent without that check. The
     capture's query-index precondition holds at the start only: each
     creation the operation makes is then checked as a sibling, from its
     own authorization and payload, not through the query service.

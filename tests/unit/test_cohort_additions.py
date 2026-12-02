@@ -826,6 +826,59 @@ def test_a_sibling_changed_between_attempts_defers_the_creation_it_blocks(
         )
 
 
+@pytest.mark.parametrize("scope", [("p1", "p2"), ("p2",)])
+def test_a_creation_authorized_before_a_sibling_changed_resumes_unchecked(
+    stack, tmp_path, scope
+):
+    """Both of two creations are authorized and their items written
+    before the operation stops; a curator then gives the first item the
+    second person's name, so the second mention blocks against it, which
+    its basis does not show. The second creation resumes through its
+    intent without the check whether the same scope is applied again or
+    another scope holding it is, under another operation: it is not
+    deferred, no item is written again, and its mention is accepted with
+    the item the interrupted operation made."""
+    wiki, client = stack
+    cohort = generate(Scale(sources=1, mentions=2, shared=0, claims=0))
+    with ReviewStore(tmp_path / "review.sqlite") as store:
+        ((entry, workflow),) = registered(cohort, tmp_path, client, store)
+        wiki.query_service.synchronize()
+        prepared = workflow.prepare_identities(new_entities(entry))
+        ids = mention_ids(prepared, entry)
+        assert set(map(bool, listed(prepared.review).values())) == {False}
+        decide_open(store, prepared.review)
+        before = set(wiki.entities)
+        wiki.after = 2
+        with cancellation_scope(wiki.stop), pytest.raises(RunCancelled):
+            workflow.apply_identities(("p1", "p2"))
+        first, second = sorted(
+            set(wiki.entities) - before, key=lambda q: int(q[1:])
+        )
+        registry = CreationRegistry(client)
+        assert {
+            a.mention.id for a in registry.reviewed_creation_authorizations()
+        } == set(ids.values())
+        item = client.wbi.item.get(first)
+        curator_alias(client, item, entry.source.mentions[1].person.name)
+        write_existing(item, summary="fictional curator edit")
+        wiki.query_service.synchronize()
+        current = workflow.prepare_identities()
+        assert set(statuses(current.review).values()) == {"applied"}
+
+        written = set(wiki.entities)
+        applied = workflow.apply_identities(scope)
+        assert applied.deferred == ()
+        # the only items written are the accepted mentions' identity records
+        assert set(wiki.entities) - written == {
+            publication.record_qid for publication in applied.publications
+        }
+        assignments = applied.acceptance.snapshot.assignments
+        assert set(assignments) == {ids[name] for name in scope}
+        assert registry.binding(
+            assignments[ids["p2"]].entity_id
+        ).binding.qid == (second)
+
+
 def test_a_curator_typing_an_interrupted_creation_keeps_every_approval(
     stack, tmp_path
 ):
