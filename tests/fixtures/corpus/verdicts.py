@@ -2,8 +2,8 @@
 asks of the fixture corpus's pairs (#587).
 
 Clustering asks the model of each ambiguous pair it cannot decide
-(yizkr.pipeline.adjudication): people first, then unions, then events,
-each group once the one before has merged, so a pair a merge made
+(yizkr.pipeline.adjudication): people and places first, then unions,
+then events, each group once the one before has merged, so a pair a merge made
 confident is never asked (the weddings of the marriages adjudication
 merges, here). A faithful model answers each from the evidence the
 prompt gives, and the corpus's evidence decides every pair it is asked,
@@ -70,6 +70,22 @@ VERDICTS = (
         SAME,
         "The export gives Gustav Löbig the nickname Gustl, and nothing the "
         "postcard says of its Gustl tells against him.",
+    ),
+    # places: the containers the postcard's address states, which
+    # extraction makes mentions of (yizkr.pipeline.place_links)
+    Verdict(
+        (LETTER, "Stupfield"),
+        (EXPORT, "Stupfield, Victoria, Australia"),
+        SAME,
+        "Both are the town of Stupfield in Victoria; the postcard names "
+        "Australia in German.",
+    ),
+    Verdict(
+        (LETTER, "Victoria"),
+        (EXPORT, "Victoria, Australia"),
+        SAME,
+        "Both are the state of Victoria in Australia, which the postcard "
+        "names in German.",
     ),
     # unions
     Verdict(

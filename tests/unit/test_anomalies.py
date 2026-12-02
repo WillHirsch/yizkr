@@ -373,6 +373,20 @@ def coverage(doc: Doc, **fields) -> None:
     (doc.extraction / "coverage.json").write_text(json.dumps(report))
 
 
+def derived(claims: int) -> dict:
+    """A coverage's counts of what the merge derived from the place
+    records (yizkr.pipeline.place_links): `claims` claims, each naming a
+    container mention it added."""
+    return {
+        "mentions_added": claims,
+        "claims_derived": claims,
+        "links_claimed": 0,
+        "links_restated": 0,
+        "links_left_out": 0,
+        "left_out_by_reason": {},
+    }
+
+
 def checks_raised(run: RunDir) -> list[str]:
     return [alert["check"] for alert in run.alerts()]
 
@@ -915,6 +929,31 @@ class TestExtraction:
         checks.stored(doc, "transcription", vision(MARRIAGE))
         checks.stored(doc, "extraction", a_batch(*["de"] * claims))
         assert "schema-rejects" not in checks_raised(run)
+
+    def test_claims_derived_from_place_records_hide_no_empty_answer(
+        self, tmp_path
+    ):
+        """The model's answers gave no claim, and the merge derived two
+        from a place's record: the batch holds none of the model's."""
+        run, checks = make_checks(tmp_path)
+        doc = a_doc(tmp_path, "brief.txt", text=MARRIAGE)
+        coverage(doc, claims=2, place_links=derived(2))
+        checks.stored(doc, "transcription", vision(MARRIAGE))
+        checks.stored(doc, "extraction", a_batch("de", "de", entities=3))
+        assert checks_raised(run) == ["zero-claims"]
+
+    def test_claims_derived_from_place_records_are_no_share_of_rejects(
+        self, tmp_path
+    ):
+        """Three of the eight claims the model's answers gave were
+        rejected; the four the merge derived dilute no share."""
+        run, checks = make_checks(tmp_path)
+        doc = a_doc(tmp_path, "brief.txt", text=MARRIAGE)
+        coverage(doc, claims=9, rejected_claims=3, place_links=derived(4))
+        checks.stored(doc, "transcription", vision(MARRIAGE))
+        checks.stored(doc, "extraction", a_batch(*["de"] * 9))
+        alert = only(run, "schema-rejects")
+        assert (alert["value"], alert["count"], alert["of"]) == (0.375, 3, 8)
 
     @pytest.mark.parametrize("shape", ["rejected", "unread"])
     def test_an_extraction_that_could_use_none_of_its_claims(
