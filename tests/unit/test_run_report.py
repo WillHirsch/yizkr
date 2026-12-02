@@ -58,7 +58,7 @@ from yizkr.claims import (
     structure_problems,
     structure_readings,
 )
-from yizkr.pipeline import llm, report, rundir
+from yizkr.pipeline import llm, place_links, report, rundir
 from yizkr.pipeline.chunking import _set_aside_note
 from yizkr.pipeline.document_state import slugify
 from yizkr.pipeline.monitor import RunMonitor
@@ -1462,6 +1462,86 @@ class TestAggregateOnly:
         assert control["by_requester"][OTHER] == 1
         assert control["pauses"][OTHER] == 1
 
+    def test_derived_place_links_leave_their_names_and_reasons_behind(
+        self, run
+    ):
+        """The certificate's extraction derived a mention of Kreis Mockburg
+        and a claim that puts Fläckfeld in it, cited by the container's
+        evidence, and left the link from Kreis Mockburg to Hesse out for a
+        reason no vocabulary holds, which names its ends. Its side output
+        names both ends and gives the reason, and its coverage counts the
+        reason, as the extraction counts every link it leaves out. None of
+        the names, the reason or the excerpt reaches report.md, the
+        aggregates or the document's own counts in report.json, and the
+        reason is counted as `other`."""
+        cert = run / slugify(Path(FILES[CERT][0]).stem)
+        reason = "Kreis Mockburg is no district of Hesse in 1876"
+        excerpt = "Fläckfeld, Kreis Mockburg"
+        views = json.loads((cert / "batch.json").read_text())
+        views["entities"] += [
+            entity("e4", "Fläckfeld", "place", mention_lines=[1]),
+            entity("pl1", "Kreis Mockburg", "place", mention_lines=[1]),
+        ]
+        link = claim("e4", "part_of", excerpt, CERT)
+        link["value"] = {
+            "type": "item",
+            "value": {"kind": "local", "local_id": "pl1"},
+        }
+        views["claims"].append(link)
+        (cert / "batch.json").write_text(json.dumps(views))
+        (cert / "extraction" / place_links.SIDE_OUTPUT).write_text(
+            json.dumps(
+                {
+                    "mentions_added": ["pl1"],
+                    "claims_derived": [len(views["claims"]) - 1],
+                    "links_left_out": [
+                        {
+                            "place": "e4",
+                            "field": "structure.place.within.1",
+                            "inner": "Kreis Mockburg",
+                            "container": "Hesse",
+                            "reason": reason,
+                        }
+                    ],
+                },
+                ensure_ascii=False,
+            )
+        )
+        counted = json.loads(
+            (cert / "extraction" / "coverage.json").read_text()
+        )
+        counted["place_links"] = {
+            "mentions_added": 1,
+            "claims_derived": 1,
+            "links_claimed": 0,
+            "links_restated": 0,
+            "links_left_out": 1,
+            "left_out_by_reason": {reason: 1},
+        }
+        (cert / "extraction" / "coverage.json").write_text(json.dumps(counted))
+        written = write_report(run, now=NOW)
+        made = json.loads(written["report.json"].read_text())
+        links = made["aggregate"]["content"]["place_links"]
+        assert links["left_out_by_reason"] == {OTHER: 1}
+        assert (links["claims_derived"], links["unlisted"]) == (1, 0)
+        text = written["report.md"].read_text()
+        start = text.index(
+            "### Container mentions and links derived in extraction\n"
+        )
+        assert "| other | 1 |" in text[start : text.index("\n### ", start)]
+        planted = ("Fläckfeld", "Mockburg", "Hesse", reason, excerpt)
+        own = document(made, CERT)["place_links"]
+        assert own["left_out_by_reason"] == {OTHER: 1}
+        for shown in (
+            text,
+            json.dumps(made["aggregate"], ensure_ascii=False),
+            json.dumps(own, ensure_ascii=False),
+        ):
+            assert [
+                p for p in planted if p.casefold() in shown.casefold()
+            ] == []
+        assert leaks(text) == []
+
     def test_report_md_names_no_language(self, run):
         """The documents per language would list the corpus's languages,
         which the operator keeps private (#458): report.md says where the
@@ -2449,7 +2529,7 @@ class TestContent:
         )
         written = coverage(0, 1) | {
             "place_links": {
-                "mentions_added": 1,
+                "mentions_added": 0,
                 "claims_derived": 1,
                 "links_claimed": 0,
                 "links_restated": 0,
@@ -2459,6 +2539,15 @@ class TestContent:
         }
         (directory / "extraction" / "coverage.json").write_text(
             json.dumps(written)
+        )
+        (directory / "extraction" / place_links.SIDE_OUTPUT).write_text(
+            json.dumps(
+                {
+                    "mentions_added": [],
+                    "claims_derived": [0],
+                    "links_left_out": [],
+                }
+            )
         )
         content = build(path, now=NOW)["aggregate"]["content"]
         assert content["claims"]["by_property"]["part_of"] == 1
