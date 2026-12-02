@@ -909,6 +909,35 @@ class TestACuratorsDatedDeathEvent:
         assert found[own - 1].startswith("1909-03-18 — ")
         assert "death (start time)" in found[own - 1]
 
+    def test_it_stands_beside_its_principals_row_alone(
+        self, tmp_path, vocabulary
+    ):
+        # the event's row on the timeline of Cäcilie, an informant, too,
+        # and served before Felix's, as where its death type is given
+        # through a merge's redirect, which the timeline's filter of a
+        # birth or a death does not follow: the entry stands beside Felix's
+        # own row of the event, never beside hers
+        rows = dated_death(
+            FELIXS_DEATH,
+            [
+                ("Q11", ["principal"], "NormalRank", ["Q23"]),
+                ("Q9", ["informant"], "NormalRank", ["Q23"]),
+            ],
+            typed=["Q23", HYPOTHETICAL],
+        )
+        site = self.site(
+            tmp_path,
+            vocabulary,
+            rows,
+            dated=[dated_row(person=("Q9", "Cäcilie Löbig")), dated_row()],
+        )
+        found = entries(timeline(site).partition("<h2>No date stated</h2>")[0])
+        (own,) = [i for i, e in enumerate(found) if HYPOTHETICAL in cited(e)]
+        assert own > 0
+        assert found[own - 1].startswith("1931-06-01 — ")
+        assert "people/Q11.html" in found[own - 1]
+        assert "people/Q11.html" in found[own]
+
     def test_with_no_row_of_its_event_it_has_no_date_stated(
         self, tmp_path, vocabulary
     ):
