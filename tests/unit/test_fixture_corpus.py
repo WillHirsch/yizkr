@@ -304,11 +304,26 @@ def export_truth(batch: ClaimBatch) -> dict[str, str]:
     return known
 
 
+# the universe place each container is that a recorded place's record
+# names, for the container mentions extraction adds from the records
+# (yizkr.pipeline.place_links): the postcard writes Australia in German
+CONTAINERS = {
+    "Stupfield": "stupfield",
+    "Victoria": "victoria",
+    "Australien": "australia",
+}
+
+
 def truth(name: str, batch: ClaimBatch) -> dict[str, str]:
-    """The universe key of each entity of a document's batch."""
+    """The universe key of each entity of a document's batch: a recorded
+    entity's, and a container mention's that extraction added
+    (CONTAINERS)."""
     if name == fc.EXPORT:
         return export_truth(batch)
-    return {e.id: e.truth for e in answers.RECORDED[name].entities}
+    known = {e.id: e.truth for e in answers.RECORDED[name].entities}
+    return known | {
+        e.id: CONTAINERS[e.label] for e in batch.entities if e.id not in known
+    }
 
 
 def in_universe(value, known: dict[str, str]):
@@ -1987,25 +2002,29 @@ class TestTheTrapsInTheIdentityMap:
             assert values(
                 batches.said(name), "gustav-loebig", "date_of_death"
             ) == {u.Date(1996)}, name
-        # merging over the confident links alone would join 17 clusters,
+        # merging over the confident links alone would join 18 clusters,
         # none conflicting (an event links confidently once the clusters
         # holding its people merge, and a wedding once its marriage
-        # merges, adjudicated ones included); the rule merges 51
+        # merges, adjudicated ones included); the rule merges 54
         # mentions, among them the export's Hesse and Australia,
         # jurisdictions of its PLACs, with the sources' own (#571), the
         # confident components of the clusters adjudication could not
-        # merge (Gustav's and Nicholas's) and the clusters adjudication
-        # merged, each counted apart; it leaves the conflicting clusters'
-        # confident links unmerged
+        # merge (Gustav's and Nicholas's, and Stupfield's and Victoria's,
+        # which the postcard's container mentions, within the Australia
+        # it writes in German, meet by a key link alone) and the clusters
+        # adjudication merged, each counted apart; it leaves the
+        # conflicting clusters' confident links unmerged
         summary = identity.map["summary"]
         assert summary["confident_links_only"] == {
-            "clusters": 17,
-            "mentions": 48,
+            "clusters": 18,
+            "mentions": 51,
             "conflicting": 0,
         }
-        assert summary["merged_mentions"] == 51
-        assert summary["clusters"][clustering.CONFIDENT_COMPONENT] == 2
-        assert summary["cluster_mentions"][clustering.CONFIDENT_COMPONENT] == 6
+        assert summary["merged_mentions"] == 54
+        assert summary["clusters"][clustering.CONFIDENT_COMPONENT] == 4
+        assert (
+            summary["cluster_mentions"][clustering.CONFIDENT_COMPONENT] == 13
+        )
         assert summary["clusters"][clustering.ADJUDICATED] == 3
         assert summary["cluster_mentions"][clustering.ADJUDICATED] == 10
 
