@@ -2,8 +2,9 @@
 # /etc/hosts. traefik routes by Host header, so the wiki and query service
 # each need a resolvable name — but inside the Docker network traefik answers
 # to both via network aliases, and a containerised `yizkr` CLI runs there and
-# resolves them. Only a browser (outside Docker's DNS) still needs the names;
-# see README.md ("Run on a single host") for the options.
+# resolves them. A client outside Docker's DNS still needs the names: a
+# browser, or a command run from the host, a whole-corpus run (`scratch run`)
+# among them; see README.md ("Run on a single host").
 #
 #   docker compose -f docker-compose.yml -f docker-compose.localhost.yml up -d --wait
 #   docker compose -f docker-compose.yml -f docker-compose.localhost.yml \
