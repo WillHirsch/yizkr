@@ -100,6 +100,18 @@ def reviewed_creation_operation(decision: Decision) -> dict[str, str]:
     }
 
 
+def reviewed_entity(
+    interpretation: dict[str, Any], local_id: str, label: str
+) -> EntityRecord:
+    """The entity a creation review of a mention shows: the entity record
+    in the mention's canonical interpretation
+    (``review_mentions.canonical_basis``), under its source-local ID and
+    the label review shows for it."""
+    return EntityRecord.model_validate(
+        interpretation["interpretation"] | {"id": local_id, "label": label}
+    )
+
+
 def reviewed_creation_context(
     decision: Decision, mention: MentionRevision
 ) -> EntityRecord:
@@ -140,10 +152,7 @@ def reviewed_creation_context(
             raise ValueError(
                 "creation source differs from reviewed occurrence"
             )
-        entity = EntityRecord.model_validate(
-            interpretation["interpretation"]
-            | {"id": observation.local_id, "label": label}
-        )
+        entity = reviewed_entity(interpretation, observation.local_id, label)
     except (KeyError, TypeError) as exc:
         raise ValueError(
             "creation lacks reviewed entity interpretation"

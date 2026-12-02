@@ -184,6 +184,18 @@ REQUIRED_CASES = (
         "test_production_queries",
         "test_the_gallery_and_the_map_name_media_and_connections",
     ),
+    # A cohort-additions case. Like that module's other cases it runs
+    # before any case that leaves untyped legacy items, and before the
+    # write-query case writes a person of its people's name with no
+    # indexed binding, so first in its group. It is in this group, which
+    # without it was the shortest of the four that start at once, so that
+    # this group and the group that then takes its stack still end before
+    # the cohort group, the longest.
+    Case(
+        "write-query",
+        "test_cohort_additions",
+        "test_two_homonymous_creations_are_made_by_one_protected_operation",
+    ),
     Case(
         "write-query",
         "test_container_sources",
@@ -340,6 +352,18 @@ MEASUREMENT_CASES = (
         "assignment-cost",
         "test_assignment_cost",
         "test_assignment_path_cost_on_a_fresh_stack",
+    ),
+    # The same cohort with each mention's identity applied by a call of its
+    # own and with each register's by one call, each on a fresh stack.
+    Case(
+        "identity-cost-per-mention",
+        "test_assignment_cost",
+        "test_identity_cost_with_a_call_per_mention",
+    ),
+    Case(
+        "identity-cost-batched",
+        "test_assignment_cost",
+        "test_identity_cost_with_a_call_per_register",
     ),
 )
 

@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import contextmanager
+from urllib.parse import parse_qs
 
 import pytest
 import requests
@@ -24,8 +26,17 @@ from tests.fixtures.saved_products import (
     gravestone_image,
     saved_document,
 )
-from tests.fixtures.semantic_acceptance import birth_batch, source_case
+from tests.fixtures.semantic_acceptance import (
+    birth_batch,
+    source_case,
+    ursula_source,
+)
 from yizkr.claims import ArtifactRef, GivenName, PersonStructure, Surname
+from yizkr.core.cancellation import (
+    Cancellation,
+    RunCancelled,
+    cancellation_scope,
+)
 from yizkr.core.instance import (
     KEPT_STATE_PAGE,
     carries_kept_marker,
@@ -49,6 +60,7 @@ from yizkr.pipeline.claim_review import (
     record_claim_decisions,
 )
 from yizkr.pipeline.cohort_additions import (
+    SIBLINGS,
     apply_cohort_additions,
     prepare_cohort_additions,
 )
@@ -70,8 +82,36 @@ pytestmark = pytest.mark.live
 WHEN = "2026-01-01T12:00:00Z"
 
 
-class InterruptedCreation(BaseException):
-    """Stop after a real item write but before its registry receipt."""
+@contextmanager
+def _stopped_after_item_creation(client, items=1):
+    """Stop the operation run inside, once it has written `items` new items
+    and before the registry's receipt for the last of them: a response
+    hook on the client's session cancels the operation's cancellation
+    scope, so the writer stops at its next cancellation check. Yields the
+    IDs of the items written before the stop, in order, which must
+    come."""
+    stop = Cancellation()
+    written = []
+
+    def hook(response, *args, **kwargs):
+        body = response.request.body or ""
+        sent = parse_qs(body.decode() if isinstance(body, bytes) else body)
+        if (
+            len(written) < items
+            and sent.get("action") == ["wbeditentity"]
+            and sent.get("new") == ["item"]
+        ):
+            written.append(response.json()["entity"]["id"])
+            if len(written) == items:
+                stop.cancel("fictional interruption after an item creation")
+
+    session = client.login.get_session()
+    session.hooks["response"].append(hook)
+    try:
+        with cancellation_scope(stop), pytest.raises(RunCancelled):
+            yield written
+    finally:
+        session.hooks["response"].remove(hook)
 
 
 class TextAnswers:
@@ -776,28 +816,8 @@ def test_protected_cohort_choices_claims_and_creation_recovery(
             additional.qid,
         }
         confirmed = _approve(store, refreshed)
-        interrupted = []
-        create = CreationRegistry.create
-
-        def lose_reply(registry, operation, item, **kwargs):
-            if (
-                isinstance(operation, dict)
-                and operation.get("kind") == "reviewed-entity-creation"
-            ):
-                write = item.write
-
-                def lost(**options):
-                    written = write(**options)
-                    interrupted.append(written.id)
-                    raise InterruptedCreation()
-
-                item.write = lost
-            return create(registry, operation, item, **kwargs)
-
-        with monkeypatch.context() as patch:
-            patch.setattr(CreationRegistry, "create", lose_reply)
-            with pytest.raises(InterruptedCreation):
-                _apply(store, distinct, registry, tmp_path, "distinct")
+        with _stopped_after_item_creation(client) as interrupted:
+            _apply(store, distinct, registry, tmp_path, "distinct")
         assert len(interrupted) == 1
         authorization = registry.reviewed_creation_authorization(confirmed)
         assert authorization is not None
@@ -872,6 +892,154 @@ def test_protected_cohort_choices_claims_and_creation_recovery(
         assert store.get_decision(confirmed.proposal.id) == confirmed
 
     _retained_text_source(client, tmp_path, target, support, monkeypatch)
+
+
+def _ursula(client, directory, key, artifact_type):
+    """One of the two Ursula Löbigs as review reads her (``ursula_source``),
+    her source's text with a line of this case's own appended, uploaded
+    and registered, so the mention cites an artifact the stack holds."""
+    case = source_case(key)
+    path = directory / f"homonym-{key}.txt"
+    path.write_bytes(
+        case.source_bytes + f"\nProtected cohort homonym {key}.\n".encode()
+    )
+    artifact = ArtifactRef.from_path(path)
+    register_artifact(
+        client,
+        path,
+        artifact_type,
+        f"Protected cohort homonym: {case.title}",
+        pages=1,
+    )
+    review = ursula_source(key)
+    for claim in review.batch.claims:
+        claim.source = claim.source.model_copy(update={"artifact": artifact})
+    text = path.read_text()
+    reading = review.reading.model_copy(
+        update={
+            "artifact": artifact,
+            "text": text,
+            "pages": [
+                page.model_copy(update={"end": len(text)})
+                for page in review.reading.pages
+            ],
+        }
+    )
+    return ReviewSource(artifact.sha1, review.batch, reading)
+
+
+def test_two_homonymous_creations_are_made_by_one_protected_operation(
+    fictional_client, tmp_path
+):
+    """The two Ursula Löbigs, the daughter in the family tree and the widow
+    in the directory, proposed as new entities together: each one's
+    reviewed basis shows the other. One protected operation makes both
+    items under one acquisition of the server exclusion, blocking the
+    second against the first's row from its own authorization and payload,
+    and is stopped once the second item is written and before that item's
+    registry receipt. The retry, with the same operation ID, recovers the
+    second creation through its intent, makes no further item and accepts
+    both, each authorized by the decision that listed the other. That a
+    repeat of a finished application changes nothing, the module's cohort
+    case shows on a real stack for an assignment, and the unit tests for a
+    batch of creations."""
+    client = WikiClient(fictional_client.config)
+    registry = CreationRegistry(client)
+    sources = (
+        _ursula(client, tmp_path, "family-tree-1984", "genealogical_report"),
+        _ursula(client, tmp_path, "directory-1912", "address_book"),
+    )
+    request = ReviewRequest(
+        sources=sources,
+        proposals=tuple(
+            ReviewProposal(
+                operation="new_entity",
+                mentions=(
+                    MentionKey(
+                        artifact_sha1=source.artifact_sha1,
+                        local_id=source.batch.entities[0].id,
+                    ),
+                ),
+            )
+            for source in sources
+        ),
+    )
+    _synchronize(client)
+    with ReviewStore(tmp_path / "homonyms.sqlite") as store:
+        prepared = prepare_cohort_additions(store, request, registry)
+        keys = sorted(
+            (source.artifact_sha1, source.batch.entities[0].id)
+            for source in sources
+        )
+        first, second = (prepared.review.mentions[key].id for key in keys)
+        siblings = {
+            proposal.mentions[0]: [
+                sibling["mention"]
+                for sibling in proposal.basis["evidence"][
+                    "cohort_candidates"
+                ].get(SIBLINGS, ())
+            ]
+            for proposal in prepared.review.proposals
+        }
+        assert siblings == {first: [second], second: [first]}
+        decisions = {
+            proposal.mentions[0]: store.decide(
+                proposal.id,
+                proposal.revision,
+                expected_digest=proposal.digest,
+                outcome="approve",
+                actor="fictional cohort curator",
+                time=WHEN,
+            )
+            for proposal in prepared.review.proposals
+        }
+        before = set(client.list_entity_ids())
+
+        with _stopped_after_item_creation(client, items=2) as interrupted:
+            _apply(store, request, registry, tmp_path, "homonyms")
+        assert set(client.list_entity_ids()) - before == set(interrupted)
+        authorizations = {
+            authorization.mention.id: authorization
+            for authorization in registry.reviewed_creation_authorizations()
+            if authorization.mention.id in decisions
+        }
+        assert set(authorizations) == {first, second}
+        # the items the stopped operation wrote, in its order, are those of
+        # its two creations' intents
+        recovered = [
+            registry.reviewed_creation_binding(authorizations[mention])
+            for mention in (first, second)
+        ]
+        assert [binding.qid for binding in recovered] == interrupted
+        assert decisions.keys().isdisjoint(
+            registry.assignment_snapshot().assignments
+        )
+
+        applied = _apply(store, request, registry, tmp_path, "homonyms")
+        assert applied.deferred == ()
+        assignments = applied.acceptance.snapshot.assignments
+        assert [
+            registry.binding(assignments[mention].entity_id).binding.qid
+            for mention in (first, second)
+        ] == interrupted
+        records = {
+            publication.record_qid for publication in applied.publications
+        }
+        assert set(client.list_entity_ids()) - before == {
+            *interrupted,
+            *records,
+        }
+        for authorization in registry.reviewed_creation_authorizations():
+            mention = authorization.mention.id
+            if mention in decisions:
+                assert authorization.decision == decisions[mention]
+                (other,) = set(decisions) - {mention}
+                assert [
+                    sibling["mention"]
+                    for sibling in authorization.decision.proposal.basis[
+                        "evidence"
+                    ]["cohort_candidates"][SIBLINGS]
+                ] == [other]
 
 
 def test_saved_image_reading_reaches_reviewed_claim_application(

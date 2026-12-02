@@ -15,11 +15,12 @@ written, the review-store calls and the graph's size before it, through a
 `RequestLog`: against `fake_wikibase.FakeWikibase` offline, or a real stack
 through `fake_wikibase.observing`.
 
-Identity application creates at most one entity per protected operation,
-so each mention is applied by its own call; a source's claims are applied
-together. The caller's `synchronize` runs before each identity preparation
-and application, when the query service must have indexed every earlier
-write, and its requests and time are recorded apart.
+Each mention's identity is applied by a call of its own, as the regression
+baseline records, or in the batched mode every mention of a register by
+one protected operation, creations and assignments together; a source's
+claims are applied together. The caller's `synchronize` runs before each
+identity preparation and application, when the query service must have
+indexed every earlier write, and its requests and time are recorded apart.
 """
 
 from __future__ import annotations
@@ -98,6 +99,11 @@ SIZES = {
     ),
 }
 REGRESSION = SIZES["small"]
+# The scale at which the fictional-lane measurement compares applying each
+# mention's identity by a call of its own with applying a register's by one
+# call: two registers of five people, four of the second new, so that each
+# register's one call makes several creations; no claims.
+BATCHED = Scale(sources=2, mentions=5, shared=0.2, claims=0)
 
 
 @dataclass(frozen=True)
@@ -536,6 +542,7 @@ class CohortRun:
     synchronizations: int = 0
     sync_seconds: float = 0.0
     setup: dict[str, int] = field(default_factory=dict)
+    batched: bool = False
 
 
 class _Recorder:
@@ -591,6 +598,31 @@ def _approve(store, review) -> None:
         )
 
 
+def source_workflow(
+    entry: SavedSource, *, client, store, workspace: Path, exclusions: Path
+) -> SourceIngestion:
+    """The register's `SourceIngestion`, in its own folder of `workspace`,
+    admitting its saved views."""
+    return SourceIngestion(
+        entry.path,
+        workspace / f"source-{entry.source.number:04d}",
+        client=client,
+        review_store=store,
+        exclusions_file=exclusions,
+        document_dir=entry.document_dir,
+    )
+
+
+def register(workflow: SourceIngestion, source: CohortSource) -> None:
+    """Prepare and register the workflow's register, confirmed as its
+    registration proposes."""
+    workflow.prepare()
+    proposal = workflow.prepare_registration(ARTIFACT_TYPE, source.title)
+    workflow.register_source(
+        proposal, expected_digest=proposal.digest, actor=ACTOR
+    )
+
+
 def run_cohort(
     saved: tuple[SavedSource, ...],
     *,
@@ -601,6 +633,7 @@ def run_cohort(
     synchronize: Callable[[], None],
     clock: Callable[[], float] | None = None,
     setup_entities: int = 0,
+    batched: bool = False,
 ) -> CohortRun:
     """Take every register of `saved` through registration, identities and
     claims with `client`, in order, recording each operation in `log`.
@@ -608,8 +641,10 @@ def run_cohort(
     `synchronize` waits until the query service has indexed every write;
     `clock`, when given, times each operation and each wait. The graph's
     size before each operation counts the `setup_entities` the graph held
-    at the start and the records the run wrote since."""
-    run = CohortRun(cohort=cohort)
+    at the start and the records the run wrote since. Each mention's
+    identity is applied by a call of its own, or with `batched` every
+    mention of a register by one call."""
+    run = CohortRun(cohort=cohort, batched=batched)
     recorder = _Recorder(log, clock, setup_entities)
     exclusions = workspace / "never-ingest.txt"
     workspace.mkdir(parents=True, exist_ok=True)
@@ -633,22 +668,15 @@ def run_cohort(
         for entry in saved:
             source = entry.source
             number = source.number
-            workflow = SourceIngestion(
-                entry.path,
-                workspace / f"source-{number:04d}",
+            workflow = source_workflow(
+                entry,
                 client=client,
-                review_store=store,
-                exclusions_file=exclusions,
-                document_dir=entry.document_dir,
+                store=store,
+                workspace=workspace,
+                exclusions=exclusions,
             )
             with recorder.operation(run, "registration", number):
-                workflow.prepare()
-                proposal = workflow.prepare_registration(
-                    ARTIFACT_TYPE, source.title
-                )
-                workflow.register_source(
-                    proposal, expected_digest=proposal.digest, actor=ACTOR
-                )
+                register(workflow, source)
             choices = tuple(
                 ReviewProposal(
                     operation="assign" if mention.shared else "new_entity",
@@ -668,21 +696,29 @@ def run_cohort(
             with recorder.operation(run, "identity-review", number):
                 prepared = workflow.prepare_identities(choices)
                 _approve(store, prepared.review)
-            for mention in source.mentions:
+            scopes = (
+                [source.mentions]
+                if batched
+                else [(mention,) for mention in source.mentions]
+            )
+            for scope in scopes:
                 wait()
                 with recorder.operation(run, "identity-apply", number):
-                    applied = workflow.apply_identities((mention.local_id,))
-                mention_id = prepared.review.mentions[
-                    entry.sha1, mention.local_id
-                ].id
-                entity_id = applied.acceptance.snapshot.assignments[
-                    mention_id
-                ].entity_id
+                    applied = workflow.apply_identities(
+                        tuple(mention.local_id for mention in scope)
+                    )
                 targets = {
                     binding.entity_id: binding
                     for binding in applied.request.current_targets
                 }
-                entities.setdefault(mention.person.key, targets[entity_id])
+                for mention in scope:
+                    mention_id = prepared.review.mentions[
+                        entry.sha1, mention.local_id
+                    ].id
+                    entity_id = applied.acceptance.snapshot.assignments[
+                        mention_id
+                    ].entity_id
+                    entities.setdefault(mention.person.key, targets[entity_id])
             if source.claims:
                 indices = tuple(range(len(source.claims)))
                 with recorder.operation(run, "claim-review", number):
@@ -809,6 +845,7 @@ def report(run: CohortRun) -> dict:
         "per_identity": _per(identity, cohort.identities),
         "per_claim": _per(claim, cohort.claims),
         "per_registration": _per(phases["registration"], len(cohort.sources)),
+        "batched": run.batched,
         "synchronizations": run.synchronizations,
         "operations": [operation.report() for operation in run.operations],
     }
@@ -838,6 +875,7 @@ def measure(
     *,
     clock: Callable[[], float] | None = None,
     trace: bool = False,
+    batched: bool = False,
 ) -> dict:
     """The report of one run of `scale`'s cohort against a fresh
     `FakeWikibase`, set up as a fictional-lane stack is: bootstrapped
@@ -845,7 +883,8 @@ def measure(
     deployment generation. Products and workspaces are made in
     `directory`; `clock`, when given, times every operation. With `trace`,
     the report's "senders" give each operation kind's requests by kind and
-    by the chain of yizkr functions that sent them."""
+    by the chain of yizkr functions that sent them; with `batched`, each
+    register's identities are applied by one call."""
     from tests.fixtures import fake_wikibase
 
     from yizkr.core.wiki import WikiClient
@@ -874,6 +913,7 @@ def measure(
             log=wiki.log,
             synchronize=wiki.query_service.synchronize,
             clock=clock,
+            batched=batched,
         )
     run.setup = setup
     found = report(run)
