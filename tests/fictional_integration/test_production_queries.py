@@ -1768,7 +1768,9 @@ def test_the_review_queues_list_what_needs_a_reviewer(fictional_client, graph):
         for statement in held
         if statement["id"] != witnessed["id"]
     }
-    # an artifact's or a run's own kind is no machine reading
+    # an artifact's or a run's own kind is no machine reading, so of what
+    # the sources and runs state the queue lists only the machine reading
+    # of letter D's dateline, beside a curator's two dates of other values
     own = [graph.qids[key] for key in (*graph.sources, *graph.run_keys)]
     kinds = client.fetch_claims(own)
     assert [
@@ -1776,7 +1778,10 @@ def test_the_review_queues_list_what_needs_a_reviewer(fictional_client, graph):
         for qid in own
         if len(kinds[qid].get(properties["instance_of"], [])) != 1
     ] == []
-    assert queue(*graph.sources, *graph.run_keys) == {}
+    dated = statements_of(client, graph, "D")["inception"]
+    (dateline,) = [held for held in dated if not by_curator(held)]
+    assert len(dated) == 3
+    assert set(queue(*graph.sources, *graph.run_keys)) == {node(dateline)}
     # and no statement of the fixture is unreferenced
     everything = {graph.iri(key) for key in graph.qids}
     assert not [
