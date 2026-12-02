@@ -282,14 +282,16 @@ def prepare_cohort_additions(
     their decisions, whose mentions have no accepted assignment, are
     creating. Each ``assign`` or ``new_entity`` choice's basis lists, under
     ``SIBLINGS``, the other creating mentions whose reviewed entity the
-    blocker offers for its mention, and leaves their authorizations out of
-    its candidates and pending creations. A sibling is named by mention,
-    never by proposal or authorization, and shown by the label, aliases and
-    kind its review shows, so its entry does not change while it is
-    proposed, approved, authorized or created, and a change in that entity
-    returns to review only the choices that list it. Once a sibling's
-    assignment is accepted, its creation is an ordinary candidate, and a
-    choice still unassigned that listed it needs review again.
+    blocker offers for its mention, and leaves every creating mention's
+    authorization and item, its own included, out of its candidates and
+    pending creations, even once a curator types the item. A sibling is
+    named by mention, never by proposal or authorization, and shown by the
+    label, aliases and kind its review shows, so its entry does not change
+    while it is proposed, approved, authorized or created, and a change in
+    that entity returns to review only the choices that list it. Once a
+    sibling's assignment is accepted, its creation is an ordinary
+    candidate, and a choice still unassigned that listed it needs review
+    again.
 
     ``represented`` names the entities that an assigned mention among the
     clustered sources represents. Given, each candidate of a choice derived

@@ -336,8 +336,10 @@ def matching_candidates(
     the other creating mentions whose reviewed entity, as a row without an
     item, its own entity blocks against: the row an authorization of that
     review gives before its item exists, so the list stays the same as a
-    sibling is authorized and created. Once a sibling's assignment is
-    accepted, its creation is an ordinary candidate.
+    sibling is authorized and created. A sibling's item that the graph's
+    roster holds, once a curator types it, is likewise no candidate of any
+    mention, its own included. Once a sibling's assignment is accepted,
+    its creation is an ordinary candidate.
     """
     creating = dict(creating or {})
     graph = match_cohort(
@@ -350,6 +352,12 @@ def matching_candidates(
         for creation in context.creations
         if creation.authorization.mention.id not in creating
     )
+    withheld = {
+        creation.binding.qid
+        for creation in context.creations
+        if creation.binding is not None
+        and creation.authorization.mention.id in creating
+    }
     operational = _blocked(
         sources,
         [(creation, _blocking_row(kin, creation)) for creation in ordinary],
@@ -365,7 +373,11 @@ def matching_candidates(
         key = (match.artifact_sha1, match.local_id)
         selected = operational.get(key, ())
         pending = tuple(c for c in selected if c.binding is None)
-        by_qid = {candidate.qid: [] for candidate in match.candidates}
+        by_qid = {
+            candidate.qid: []
+            for candidate in match.candidates
+            if candidate.qid not in withheld
+        }
         for creation in selected:
             if creation.binding is not None:
                 by_qid.setdefault(creation.binding.qid, []).append(creation)
@@ -375,7 +387,7 @@ def matching_candidates(
         previous = (previous_qids or {}).get(
             (match.artifact_sha1, match.local_id), ()
         )
-        for qid in sorted(set(previous)):
+        for qid in sorted(set(previous) - withheld):
             by_qid.setdefault(qid, [])
             for creation in ordinary:
                 if (
@@ -499,11 +511,12 @@ class OperationSiblings:
 
     It starts from the sibling creations (``CohortCandidates.creating``)
     bound in the context the operation captured, an earlier attempt's
-    included, with the terms their items hold then, and takes each
-    creation the operation makes as it is made. Within the operation no
-    other writer changes an item, so a creation's terms are those of its
-    initial payload, and its candidacy comes from its own authorization
-    rather than from the query service."""
+    included, with the terms their items hold then and the graph's row of
+    an item a curator has typed, which preparation shows as no candidate,
+    and takes each creation the operation makes as it is made. Within the
+    operation no other writer changes an item, so a creation's terms are
+    those of its initial payload, and its candidacy comes from its own
+    authorization rather than from the query service."""
 
     def __init__(
         self,
@@ -512,26 +525,38 @@ class OperationSiblings:
         creating: Collection[str],
     ) -> None:
         self._kin = _kin(context.projection)
+        self._typed: dict[str, list[RosterEntity]] = {}
+        for row in context.projection.roster:
+            self._typed.setdefault(row.qid, []).append(row)
         self._containment = _containment(context.projection)
         self._sources = {source.artifact_sha1: source for source in sources}
         self._creating = frozenset(creating)
-        self._rows: dict[str, RosterEntity] = {}
+        self._rows: dict[str, tuple[RosterEntity, ...]] = {}
         for creation in context.creations:
             if creation.binding is not None:
                 self.add(creation)
 
     def add(self, creation: CreationContext) -> None:
-        """Hold a bound creation's actual row, if it is a sibling: its
-        reviewed entity, its item's QID and terms and the graph's kin of
-        that item. A creation already held keeps its first row."""
+        """Hold a bound creation's actual rows, if it is a sibling: its
+        reviewed entity with its item's QID and terms and the graph's kin
+        of that item, and the graph's own row of that item, if it has one.
+        A creation already held keeps its first rows."""
         mention = creation.authorization.mention.id
-        if creation.binding is None or mention not in self._creating:
+        if (
+            creation.binding is None
+            or mention not in self._creating
+            or mention in self._rows
+        ):
             return
-        self._rows.setdefault(mention, _blocking_row(self._kin, creation))
+        qid = creation.binding.qid
+        self._rows[mention] = (
+            _blocking_row(self._kin, creation),
+            *self._typed.get(qid, ()),
+        )
 
     def blocked(self, mention: MentionRevision) -> tuple[str, ...]:
-        """The held siblings, other than the mention's own creation, whose
-        actual row the mention blocks against, by mention ID."""
+        """The held siblings, other than the mention's own creation, any of
+        whose actual rows the mention blocks against, by mention ID."""
         observation = mention.observation
         source = self._sources[observation.artifact]
         entities = [
@@ -541,8 +566,9 @@ class OperationSiblings:
         ]
         others = [
             (sibling, row)
-            for sibling, row in self._rows.items()
+            for sibling, rows in self._rows.items()
             if sibling != mention.id
+            for row in rows
         ]
         if not entities or not others:
             return ()
@@ -553,4 +579,4 @@ class OperationSiblings:
             containment=self._containment,
         ).get(observation.local_id, ())
         owners = {id(row): sibling for sibling, row in others}
-        return tuple(sorted(owners[id(row)] for row in matched))
+        return tuple(sorted({owners[id(row)] for row in matched}))

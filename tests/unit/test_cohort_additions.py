@@ -5,6 +5,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
+from wikibaseintegrator.datatypes import Item, MonolingualText
 
 from tests.fixtures.assignment_cohort import (
     BATCHED,
@@ -734,13 +735,34 @@ def test_an_ambiguous_creation_stops_the_operation_and_is_never_resent(
         assert not registry.assignment_snapshot().assignments
 
 
+def curator_alias(client, item, name):
+    item.aliases.set("en", [name])
+
+
+def curator_official_name(client, item, name):
+    """Make the item a human, so it joins the graph's roster, with the
+    name as an official name: a name the roster's row of it holds and its
+    terms do not."""
+    properties, items = client.vocabulary()
+    item.claims.add(
+        Item(prop_nr=properties["instance_of"], value=items["human"])
+    )
+    item.claims.add(
+        MonolingualText(
+            text=name, language="en", prop_nr=properties["official_name"]
+        )
+    )
+
+
+@pytest.mark.parametrize("edit", [curator_alias, curator_official_name])
 def test_a_sibling_changed_between_attempts_defers_the_creation_it_blocks(
-    stack, tmp_path
+    stack, tmp_path, edit
 ):
     """The first of two creations is made and the operation stopped; a
-    curator then gives that item the second person's name as an alias, so
-    the second mention now blocks against it, which its basis does not
-    show. The retry accepts the first and defers the second, leaving it no
+    curator then gives that item the second person's name, as an alias or
+    as the official name of an item typed as a human, so the second
+    mention now blocks against it, which its basis does not show. The
+    retry accepts the first and defers the second, leaving it no
     authorization; its choice then needs review with the first's entity
     among its candidates, and once approved is made."""
     wiki, client = stack
@@ -759,8 +781,8 @@ def test_a_sibling_changed_between_attempts_defers_the_creation_it_blocks(
             workflow.apply_identities(names)
         (made,) = set(wiki.entities) - before
         item = client.wbi.item.get(made)
-        item.aliases.set("en", [entry.source.mentions[1].person.name])
-        write_existing(item, summary="fictional curator alias")
+        edit(client, item, entry.source.mentions[1].person.name)
+        write_existing(item, summary="fictional curator edit")
         wiki.query_service.synchronize()
 
         applied = workflow.apply_identities(names)
@@ -802,6 +824,50 @@ def test_a_sibling_changed_between_attempts_defers_the_creation_it_blocks(
         assert set(finished.acceptance.snapshot.assignments) == set(
             ids.values()
         )
+
+
+def test_a_curator_typing_an_interrupted_creation_keeps_every_approval(
+    stack, tmp_path
+):
+    """The first of a register's homonyms is made and the operation
+    stopped; a curator then makes that item a human, so it joins the
+    graph's roster, where both homonyms' mentions block against it. It is
+    still shown only as the second's sibling, never as a candidate of
+    either: every approval stands, and the retry makes the other two
+    creations and accepts all three."""
+    wiki, client = stack
+    cohort = homonyms()
+    names = ("p1", "p2", "p3")
+    with ReviewStore(tmp_path / "review.sqlite") as store:
+        ((entry, workflow),) = registered(cohort, tmp_path, client, store)
+        wiki.query_service.synchronize()
+        prepared = workflow.prepare_identities(new_entities(entry))
+        ids = mention_ids(prepared, entry)
+        decide_open(store, prepared.review)
+        before = set(wiki.entities)
+        wiki.after = 1
+        with cancellation_scope(wiki.stop), pytest.raises(RunCancelled):
+            workflow.apply_identities(names)
+        (made,) = set(wiki.entities) - before
+        properties, items = client.vocabulary()
+        item = client.wbi.item.get(made)
+        item.claims.add(
+            Item(prop_nr=properties["instance_of"], value=items["human"])
+        )
+        write_existing(item, summary="fictional curator type")
+        wiki.query_service.synchronize()
+
+        again = workflow.prepare_identities()
+        assert again.review.proposals == prepared.review.proposals
+        assert set(statuses(again.review).values()) == {"applied"}
+        applied = workflow.apply_identities(names)
+        assert applied.deferred == ()
+        assignments = applied.acceptance.snapshot.assignments
+        assert set(assignments) == set(ids.values())
+        registry = CreationRegistry(client)
+        assert registry.binding(
+            assignments[ids["p1"]].entity_id
+        ).binding.qid == (made)
 
 
 def test_the_batched_benchmark_applies_each_register_by_one_acceptance(
