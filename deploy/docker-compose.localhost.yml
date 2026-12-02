@@ -43,8 +43,12 @@ services:
       # The corpus and the never-ingest list live outside the repo (#29).
       # .env names them by host path; the container sees them read-only at
       # fixed paths (below), so the variables are rewritten to those paths,
-      # or to empty when unset: `ingest run` then needs a folder argument,
-      # and it refuses to run without a list.
+      # or to empty when unset. They serve the single-file steps
+      # (`ingest register`, `transcribe`, ...): a step refuses a file the
+      # list names, and with the corpus folder set it opens the folder's
+      # decks to follow the list's globs. A whole-corpus run (`scratch run`)
+      # starts from the host, as the CLI of its claude-code engine is not in
+      # the image (README.md, "Run on a single host").
       YIZKR_CORPUS_DIR: ${YIZKR_CORPUS_DIR:+/corpus}
       YIZKR_EXCLUDE_FILE: ${YIZKR_EXCLUDE_FILE:+/corpus-exclude.txt}
     volumes:
