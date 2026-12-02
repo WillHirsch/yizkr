@@ -112,16 +112,14 @@ class TestLibrary:
         assert q[: q.index(guard)].rstrip().endswith("OPTIONAL")
         assert "GROUP_CONCAT" not in q
 
-    def test_under_witnessed_query_keys_on_provenance(self, templates):
-        # ADR-0023: reappraisal is a structural query — machine-written
-        # (run reference) and under-witnessed (one source, no curator sibling)
-        q = templates["under-witnessed-statements"]
-        assert "{P:inferred_from_extraction_run}" in q
-        assert "{P:stated_in}" in q
-        assert "FILTER NOT EXISTS" in q
+    def test_under_witnessed_query_projects_statements_and_precision(
+        self, templates
+    ):
         # one row per statement (same-value statements that differ by a
         # qualifier are distinct assertions), and a time value's stated
-        # precision travels with it (rule 5) — both live-validated in #23
+        # precision travels with it; the required lane's review-queue case
+        # (test_production_queries.py) checks which statements it lists
+        q = templates["under-witnessed-statements"]
         projection = q.split("WHERE", 1)[0]
         assert "?statement" in projection
         assert "?precision" in projection

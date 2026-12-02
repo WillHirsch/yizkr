@@ -59,8 +59,12 @@ entity; and the new singletons: each identity origin whose method is
 pair, that records no human confirmation and, where the graph names
 scratch runs, whose original run is one of them, taken from the
 identity-provenance rows the build reads for the identity pages. The
-under-witnessed queue counts distinct `stated in` targets, so a second
-machine reading of one source, by any model or run, adds no witness. A
+under-witnessed queue counts the artifacts a statement is stated in, a
+page fragment as its artifact, so a second machine reading of one source,
+by any model or run, adds no witness. A statement a curator has ranked
+preferred or deprecated is not listed, nor is one whose value a curator's
+statement beside it states (a time at the same precision); a curator's
+statement of another value leaves it listed. A
 queue whose query the query service does not answer says so on its page,
 a warning is logged, and the rest of the site is built.
 
@@ -4321,22 +4325,26 @@ class SiteBuilder:
         the run items' query read of it; a statement that names two is
         listed under each. Under each, a row for each statement: its
         subject (``entity_link``), its property, its value
-        (``queue_value``) and the one source target it is stated in."""
+        (``queue_value``) and the one artifact it is stated in, a page
+        fragment's whole where it cites a fragment."""
         body = [
             "<h1>Under-witnessed statements</h1>",
             '<p class="sub">machine statements that only one source '
-            "states, as the query library's under-witnessed query lists "
-            "them: each cites an extraction run, is stated in exactly one "
-            "source target, and has no statement beside it on the same "
-            "subject and property that cites no run. It says how few "
-            "sources state a value, not how closely anyone has looked at "
-            "it, nor whether it is true. The query counts "
-            "distinct <em>stated in</em> targets, not models or runs, so a "
-            "second machine reading of the same source, by any model or "
-            "run, adds no witness; a page fragment and its whole are two "
-            "targets. Each statement is listed under the process item its "
-            "run reference names, and under each of two where it names "
-            "two.</p>",
+            "states and that no person has acted on, as the query "
+            "library's under-witnessed query lists them: each cites an "
+            "extraction run, is at normal rank, is stated in exactly one "
+            "artifact, and has no statement beside it on the same subject "
+            "and property, of the same value, that cites no run. It says "
+            "how few sources state a value, not how closely anyone has "
+            "looked at it, nor whether it is true. The query counts "
+            "artifacts, not models or runs, so a second machine reading of "
+            "the same source, by any model or run, adds no witness; a page "
+            "fragment counts as the artifact it is part of. A curator's "
+            "preferred or deprecated rank takes a statement out, and so "
+            "does a curator's statement of its value, a time at the same "
+            "precision; one of another value does not. Each statement is "
+            "listed under the process item its run reference names, and "
+            "under each of two where it names two.</p>",
         ]
         if statements is None:
             body.append(NOT_ANSWERED)

@@ -103,9 +103,13 @@ UNIVERSE_SOURCES = {
 def write_sources(f: Fixture) -> None:
     for key, (title, kind) in SOURCES.items():
         f.source(key, title, kind)
-    f.source(
-        "A, page 1", f"{SOURCES['A'][0]}, page 1", "artifact_fragment", "A"
-    )
+    for page in ("1", "2"):
+        f.source(
+            f"A, page {page}",
+            f"{SOURCES['A'][0]}, page {page}",
+            "artifact_fragment",
+            "A",
+        )
     for key, universe in UNIVERSE_SOURCES.items():
         source = UNIVERSE[universe]
         f.source(key, source.title, source.artifact_class or "artifact")
@@ -657,13 +661,19 @@ def write_kinship(f: Fixture) -> None:
 
 # -- the review queues (ADR-0013 §A, ADR-0023 §5) -------------------------
 #
-# The under-witnessed queue lists a machine statement with one stated-in
-# source and no curator sibling, even beside a coexisting machine value
-# from another source; an agreeing second source takes a statement out,
-# and so does a curator's statement on the same subject and property,
-# which is never listed itself. Two same-value statements that differ by a
-# qualifier are two rows, and a time keeps its stated precision. In the
-# universe's slice, the 1905 marriage certificate's reading types
+# The under-witnessed queue lists a machine statement at normal rank that
+# one artifact states, even beside a coexisting machine value from another
+# source. It counts artifacts: a statement stated in two pages of one
+# artifact, or in a page and the artifact, has one source, and its row
+# names the artifact; an agreeing second artifact takes a statement out. A
+# curator's preferred or deprecated rank takes the statement out, and so
+# does a curator's statement of its value on the same subject and
+# property, whatever their qualifiers; a curator's statement of another
+# value leaves it listed, and so does a curator's day on 1 January of a
+# machine year, the same stored time at another precision. A curator's
+# statement is never listed itself. Two same-value statements that differ
+# by a qualifier are two rows, and a time keeps its stated precision. In
+# the universe's slice, the 1905 marriage certificate's reading types
 # Sebastian Löbig a human, which the 1912 directory's reading witnesses
 # again, and the interview holds the family firm unclassified with its
 # own word for it, "hat shop", which the directory types an organization.
@@ -699,20 +709,29 @@ def write_queues(f: Fixture) -> None:
     f.entity(
         "queue subject", "Queue Fixture Subject", scene, "human", "A", "B"
     )
-    f.entity("queue town", "Queue Fixture Town", scene, "place", "A")
-    read = f.reading
-    # a coexisting machine value from another source
+    for key, label in (
+        ("queue town", "Queue Fixture Town"),
+        ("queue village", "Queue Fixture Village"),
+    ):
+        f.entity(key, label, scene, "place", "A")
+    read, curated = f.reading, f.curated
+    # a coexisting machine value from another source, and beside the year
+    # a curator's day on 1 January of it, which a third source also reads
     read("queue subject", "date_of_birth", time_value(1911), "A")
     read("queue subject", "date_of_birth", time_value(1912), "B")
+    curated("queue subject", "date_of_birth", time_value(1911, 1, 1), "A")
+    read("queue subject", "date_of_birth", time_value(1911, 1, 1), "C")
     # an agreeing second source
     read("queue subject", "date_of_death", time_value(1970), "A", "B")
-    # a curator's sibling beside the machine nickname
+    # a curator's nickname of another value beside the machine's
     read("queue subject", "nickname", text("Fixie"), "A")
-    f.curated("queue subject", "nickname", text("Fixy"), "A")
+    curated("queue subject", "nickname", text("Fixy"), "A")
     read("queue subject", "married_name", text("Queue Fixture Wedded"), "A")
     # a curator-only property
-    f.curated("queue subject", "birth_name", text("Queue Fixture Born"), "A")
-    # same value, different qualifier: two distinct assertions
+    curated("queue subject", "birth_name", text("Queue Fixture Born"), "A")
+    # same value, different qualifier: two distinct assertions, beside a
+    # curator's residence in the village, which a machine reading with a
+    # qualifier of its own also states
     for year in (1930, 1940):
         read(
             "queue subject",
@@ -721,6 +740,46 @@ def write_queues(f: Fixture) -> None:
             "A",
             qualifiers=(("start_time", time_value(year)),),
         )
+    curated("queue subject", "residence", f.item("queue village"), "A")
+    read(
+        "queue subject",
+        "residence",
+        f.item("queue village"),
+        "B",
+        qualifiers=(("start_time", time_value(1950)),),
+    )
+    # a curator prefers one machine place of birth, leaving the other at
+    # normal rank, and deprecates the machine place of death
+    read("queue subject", "place_of_birth", f.item("queue town"), "A")
+    read(
+        "queue subject",
+        "place_of_birth",
+        f.item("queue village"),
+        "B",
+        rank=PREFERRED,
+    )
+    read(
+        "queue subject",
+        "place_of_death",
+        f.item("queue town"),
+        "C",
+        rank=DEPRECATED,
+    )
+    # statements of one artifact: one stated on two of its pages, and one
+    # on a page and on the artifact itself
+    buried = read(
+        "queue subject", "burial_place", f.item("queue village"), "A, page 1"
+    )
+    f.cite(buried, "A, page 2", page="2")
+    faith = f.state(
+        "queue subject",
+        "religion",
+        text("Queue Fixture Faith"),
+        "A, page 2",
+        run=True,
+        page="2",
+    )
+    f.cite(faith, "A", page="2")
 
     occupation = says("sebastian-loebig", "marriage-cert-1905", "occupation")
     name = says("zum-blauen-hut", "interview-2002", "referred_to_as")
@@ -1585,54 +1644,103 @@ def test_the_review_queues_list_what_needs_a_reviewer(fictional_client, graph):
     def value(statement: dict) -> object:
         held = statement["mainsnak"]["datavalue"]["value"]
         if isinstance(held, dict) and "time" in held:
-            return held["time"][1:5]
+            # a year, or a day
+            day = held["time"][1:11]
+            return day[:4] if held["precision"] == 9 else day
         if isinstance(held, dict) and "text" in held:
             return held["text"]
+        if isinstance(held, dict) and "id" in held:
+            return held["id"]
         return held
+
+    def by_curator(statement: dict) -> bool:
+        """Whether `statement` cites no run, as a curator's does."""
+        return not any(
+            properties["inferred_from_extraction_run"] in block["snaks"]
+            for block in statement.get("references", ())
+        )
 
     subject = statements("queue subject")
 
-    def pick(prop: str, wanted) -> dict:
-        (statement,) = [s for s in subject[prop] if value(s) == wanted]
+    def pick(prop: str, wanted, curator: bool = False) -> dict:
+        """The one machine statement of `prop` and `wanted`, or with
+        `curator` the one a curator made."""
+        (statement,) = [
+            s
+            for s in subject[prop]
+            if value(s) == wanted and by_curator(s) == curator
+        ]
         return statement
 
-    rows = queue("queue subject")
-    listed = [
-        pick("date_of_birth", "1911"),
-        pick("date_of_birth", "1912"),
-        pick("married_name", "Queue Fixture Wedded"),
-        *subject["residence"],
-    ]
+    def node(statement: dict) -> str:
+        return statement_iri(client, statement["id"])
+
+    town, village = graph.qids["queue town"], graph.qids["queue village"]
+    towns = [s for s in subject["residence"] if value(s) == town]
     # one row a statement: the two same-value residences are two
-    assert len(subject["residence"]) == 2
-    assert set(rows) == {statement_iri(client, s["id"]) for s in listed}
-    # the kind two sources witness, the agreeing second source, the machine
-    # value beside a curator's sibling, the curator's statement and a
-    # curator-only property are in the graph and not in the queue
+    assert len(towns) == 2
+    # the ranks a curator set are the ranks the statements hold
+    assert [
+        pick(*held)["rank"]
+        for held in (
+            ("place_of_birth", town),
+            ("place_of_birth", village),
+            ("place_of_death", town),
+        )
+    ] == ["normal", "preferred", "deprecated"]
+
+    rows = queue("queue subject")
+    # each listed statement and the one artifact its row names: the year
+    # beside a curator's day on 1 January of it, the machine nickname
+    # and residences beside a curator's of another value, the place of
+    # birth a curator left at normal rank, and a statement stated on two
+    # pages of A, and one on a page of A and on A itself, each naming A
+    listed = [
+        (pick("date_of_birth", "1911"), "A"),
+        (pick("date_of_birth", "1912"), "B"),
+        (pick("nickname", "Fixie"), "A"),
+        (pick("married_name", "Queue Fixture Wedded"), "A"),
+        *((residence, "A") for residence in towns),
+        (pick("place_of_birth", town), "A"),
+        (pick("burial_place", village), "A"),
+        (pick("religion", "Queue Fixture Faith"), "A"),
+    ]
+    assert {
+        statement: graph.key_of(row["source"]["value"])
+        for statement, row in rows.items()
+    } == {node(statement): source for statement, source in listed}
+    # in the graph and not in the queue: what two artifacts state, the
+    # curator's statements, a machine statement of a curator's value (the
+    # day at its precision, the residence whatever its qualifier), and the
+    # statements a curator ranked
     (kind,) = subject["instance_of"]
     for left_out in (
         kind,
         pick("date_of_death", "1970"),
-        pick("nickname", "Fixie"),
-        pick("nickname", "Fixy"),
-        pick("birth_name", "Queue Fixture Born"),
+        pick("nickname", "Fixy", curator=True),
+        pick("birth_name", "Queue Fixture Born", curator=True),
+        pick("date_of_birth", "1911-01-01", curator=True),
+        pick("residence", village, curator=True),
+        pick("date_of_birth", "1911-01-01"),
+        pick("residence", village),
+        pick("place_of_birth", village),
+        pick("place_of_death", town),
     ):
-        assert statement_iri(client, left_out["id"]) not in rows
-    # each row names its single source, and a time its stated precision
-    for year, source in (("1911", "A"), ("1912", "B")):
-        row = rows[statement_iri(client, pick("date_of_birth", year)["id"])]
-        assert graph.key_of(row["source"]["value"]) == source
+        assert node(left_out) not in rows
+    # a time keeps its stated precision
+    for year in ("1911", "1912"):
+        row = rows[node(pick("date_of_birth", year))]
         assert row["precision"]["value"] == "9"
-    # the documented scope for names: the nickname has a curator's sibling,
-    # and the birth name is a curator's alone
+    # the documented scope for names: the machine nickname beside a
+    # curator's of another value, and the married name; the birth name is
+    # a curator's alone
     scoped = queue(
         "queue subject",
         scope=("birth_name", "married_name", "nickname", "official_name"),
     )
     assert set(scoped) == {
-        statement_iri(
-            client, pick("married_name", "Queue Fixture Wedded")["id"]
-        )
+        node(pick("nickname", "Fixie")),
+        node(pick("married_name", "Queue Fixture Wedded")),
     }
 
     # a later source witnesses Sebastian's kind, so the queue leaves it

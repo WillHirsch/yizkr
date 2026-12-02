@@ -165,7 +165,7 @@
   "tests/unit/test_presentation.py": {"removed-number": 1},
   "tests/unit/test_printed_pages.py": {"removed-number": 3},
   "tests/unit/test_privacy.py": {"removed-number": 9},
-  "tests/unit/test_queries.py": {"removed-number": 8},
+  "tests/unit/test_queries.py": {"removed-number": 7},
   "tests/unit/test_reconcile.py": {"removed-number": 15, "stand-alone-sign": 1},
   "tests/unit/test_registrar.py": {"removed-number": 8},
   "tests/unit/test_registration_flags.py": {"removed-number": 4},
