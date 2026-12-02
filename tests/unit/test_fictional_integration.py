@@ -14,7 +14,7 @@ import subprocess
 import sys
 import threading
 import xml.etree.ElementTree as ET
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from pathlib import Path
 
 import pytest
@@ -431,6 +431,56 @@ def test_lane_lock_excludes_a_second_open_and_releases_after_failure(tmp_path):
         raise RuntimeError("fixture interruption")
     with lane.locked(state):
         pass
+
+
+# Fake seconds a recovery waits for the lane's lock.
+LOCK_WAIT = 60.0
+
+
+class LockClock:
+    """The launcher's clock, which only its own sleeps advance. Once it
+    reaches `release`, the holder lets go of the lock, as an invocation
+    that exits does."""
+
+    def __init__(self, monkeypatch, holder: ExitStack, release=None):
+        self.now = 0.0
+        self.holder, self.release = holder, release
+        monkeypatch.setattr(lane.time, "monotonic", lambda: self.now)
+        monkeypatch.setattr(lane.time, "sleep", self.sleep)
+
+    def sleep(self, seconds):
+        assert self.now < 2 * LOCK_WAIT, "the wait outlived its bound"
+        self.now += seconds
+        if self.release is not None and self.now >= self.release:
+            self.holder.close()
+
+
+def test_a_lock_wait_gives_up_at_its_bound_without_taking_the_lock(
+    tmp_path, monkeypatch, capsys
+):
+    state = tmp_path / "lane"
+    with ExitStack() as holder:
+        holder.enter_context(lane.locked(state))
+        clock = LockClock(monkeypatch, holder)
+        with (
+            pytest.raises(lane.LaneError) as refused,
+            lane.locked(state, wait=LOCK_WAIT),
+        ):
+            pytest.fail("the lock was taken from its live holder")
+    assert LOCK_WAIT <= clock.now < LOCK_WAIT + 1
+    # The wait was announced once, and the refusal says what to run.
+    assert len(capsys.readouterr().out.splitlines()) == 1
+    assert "make integration-down" in str(refused.value)
+
+
+def test_a_lock_wait_ends_when_its_holder_lets_go(tmp_path, monkeypatch):
+    state = tmp_path / "lane"
+    with ExitStack() as holder:
+        holder.enter_context(lane.locked(state))
+        clock = LockClock(monkeypatch, holder, release=LOCK_WAIT / 3)
+        with lane.locked(state, wait=LOCK_WAIT):
+            taken = clock.now
+    assert LOCK_WAIT / 3 <= taken < LOCK_WAIT / 3 + 1
 
 
 def test_interrupted_command_reaps_its_process_and_stops_descendants(
@@ -2004,7 +2054,7 @@ def test_a_run_finishes_its_own_teardown_whatever_signals_follow(
     assert all(call["others"] == 0 for call in downs)
 
 
-def test_a_held_lock_refuses_a_run_at_once_and_bounds_recoverys_wait(host):
+def test_a_held_lock_refuses_a_run_at_once_and_ci_recovery_waits_for_it(host):
     host.state.mkdir()
     holder = subprocess.Popen(
         [sys.executable, "-c", HOLD_LOCK, str(host.state / "lane.lock")],
@@ -2014,18 +2064,14 @@ def test_a_held_lock_refuses_a_run_at_once_and_bounds_recoverys_wait(host):
     )
     try:
         assert holder.stdout.readline()
-        # Each ends while the lock is held, so none waited for its holder.
+        # A run refuses at once rather than waiting for the holder.
         run = host.make("test-integration")
         assert run.process.wait(timeout=HANG_GUARD) != 0
         assert "already running" in run.text()
-        timed_out = host.make("integration-down", "--wait-for-lock", "0.5")
-        assert timed_out.process.wait(timeout=HANG_GUARD) != 0
-        assert timed_out.closed()
-        assert "make integration-down" in timed_out.text()
-        recovery = host.make(
-            "integration-down", "--wait-for-lock", str(HANG_GUARD)
-        )
-        host.wait_for(recovery.text)
+        # CI's recovery step waits, doing nothing, while the lock is held:
+        # make echoes its command, then the launcher announces its wait.
+        recovery = host.step(RECOVERY_STEP)
+        host.wait_for(lambda: len(recovery.text().splitlines()) > 1)
         assert recovery.process.poll() is None
         assert host.calls() == []
     finally:
