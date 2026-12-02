@@ -135,7 +135,6 @@ from collections import Counter
 from collections.abc import (
     Callable,
     Collection,
-    Iterable,
     Iterator,
     Mapping,
     Sequence,
@@ -339,7 +338,8 @@ class CorpusContext:
     directory of its own in the run directory (`directory`, which the
     stage makes when it writes there), the connection settings' env file,
     the driver's log, and the driver itself, whose wiki client and whose
-    registration of a document at its write a stage that writes uses."""
+    registration of a document at its write (`registration`,
+    yizkr.pipeline.write_registration) a stage that writes uses."""
 
     run: RunDir
     documents: tuple[DocumentRun, ...]
@@ -947,6 +947,22 @@ class ScratchDriver:
         self.log = log
         self._config: Config | None = None
         self._client: WikiClient | None = None
+        from yizkr.pipeline.write_registration import WriteRegistration
+
+        # each document's registration as its write begins. It asks for the
+        # client, the never-ingest list, the run directory and the log at
+        # each registration: a reset drops the client, discovery replaces
+        # the list (_gather_embedded), and run() opens the run directory
+        # anew for each invocation
+        self.registration = WriteRegistration(
+            client=lambda: self.client,
+            exclusions=lambda: self.exclusions,
+            containers=self.containers,
+            artifact_type=self.artifact_type,
+            command=self.command,
+            rundir=lambda: self.rundir,
+            log=lambda *args, **kwargs: self.log(*args, **kwargs),
+        )
         # media SHA-1 -> the batch made or reused in this invocation
         self._derived: dict[str, ClaimBatch] = {}
         # (media SHA-1, view name) -> the view as made or reused in this
@@ -2483,8 +2499,8 @@ class ScratchDriver:
         steps and the transcription import ask too, so every path asks the
         list a run asks. This comes before any container's images are
         read, so the reader (`ContainerPreparations.excluded`) and the
-        write's registrar, which both ask this list as it then stands,
-        keep those bytes out of every deck and
+        write's registration (`WriteRegistration`), which both ask this
+        list as it then stands, keep those bytes out of every deck and
         PDF that holds them as they are, and out of the run as a file of
         their own (ADR-0008). A deck the list excludes is asked too: its
         members are hashed in memory and nothing of it is kept, so listing
@@ -2879,133 +2895,6 @@ class ScratchDriver:
 
         anomalies.reused(self.rundir, doc, stage, loaded)
         return loaded
-
-    def _step_register(self, doc: DocumentRun) -> str:
-        """Register the document as its write begins (ADR-0025 §2): its
-        artifact item, found or made by the SHA-1 of the source's bytes
-        (ADR-0010), and for a deck its slides as page fragments, and for a
-        deck or a PDF the image sources its common container inventory
-        binds (yizkr.pipeline.container_sources), each by the SHA-1 of its
-        own bytes and part of the container on each slide or page that
-        paints it (ADR-0008). A source that no longer
-        has the bytes the run read, or that is on the never-ingest list,
-        is refused before anything is registered or uploaded, and an
-        embedded image the list names is left out
-        (yizkr.pipeline.registrar). An excerpt is registered as the
-        derived medium of each container that places it, each container
-        registered first. Returns the artifact's QID.
-
-        An item the registrar flags as maybe an older artifact (another
-        item names a file that holds its bytes, or its title is the label
-        of an item with no hash; RegistrationFlag) is raised as an alert
-        of the write on the document, its check the flag's kind, for a
-        person to look at, the flags of a registration cut short by an
-        error or an interrupt included. An item is flagged on each write
-        while the condition holds, whether registration made it or found
-        it, so a flag a killed process never raised is raised by the next
-        write. The alert holds ids and hashes alone: `artifact`, the
-        item; `others`, the items it may be; `medium`, the first 12 hex
-        digits of the item's media SHA-1 (docs/ANOMALIES.md)."""
-        from yizkr.pipeline.registrar import Registrar
-
-        registrar = Registrar(self.client, exclusions=self.exclusions)
-        try:
-            return self._register_document(registrar, doc)
-        finally:
-            self._raise_flags(doc, registrar.flags)
-
-    def _raise_flags(self, doc: DocumentRun, flags: Iterable[Any]) -> None:
-        """Raise each RegistrationFlag in `flags` as an alert of the write on
-        `doc`, its check the flag's kind, and log it (_step_register)."""
-        for flag in flags:
-            self.rundir.alert(
-                stage="write",
-                check=flag.kind,
-                subject=doc.sha1[:12],
-                value=True,
-                carried=False,
-                kind=doc.kind,
-                artifact=flag.artifact,
-                others=list(flag.others),
-                medium=flag.sha1[:12],
-            )
-            self.log(
-                f"  flagged {flag.kind}: item {flag.artifact}, "
-                f"against {', '.join(flag.others)}"
-            )
-
-    def _register_document(self, registrar: Any, doc: DocumentRun) -> str:
-        """The document's QID, as `_step_register` registers it."""
-        from yizkr.pipeline.registrar import ExcludedMedia
-
-        if not isinstance(doc, ExcerptRun):
-            return self._register(registrar, doc)[0]
-        found = None
-        for container in doc.containers:
-            derived = self._register(registrar, container)[1]
-            found = found or derived.get(doc.sha1)
-        if found is None:
-            raise ExcludedMedia(
-                f"image {doc.sha1[:12]} is on the never-ingest list, or no "
-                "container that places it records it: nothing of it was "
-                "registered"
-            )
-        return found
-
-    def _register(self, registrar: Any, doc: DocumentRun) -> tuple[str, dict]:
-        """(the document's QID, its derived media's QIDs by SHA-1), as
-        `_step_register` registers a document that is not an excerpt. The
-        derived media are kept by the document's SHA-1 too
-        (registered_media), for the write of its claims."""
-        from yizkr.pipeline.container_lifecycle import publish_inventory
-
-        registrar.check_media_source(doc.source, sha1=doc.sha1)
-        publish_inventory(doc, self.containers)
-        artifact_type = self.artifact_type
-        pages = 0
-        if doc.kind == "presentation":
-            # a deck is a compound artifact: its slides ARE the page
-            # fragments (ADR-0008), so claim locators point into slides
-            artifact_type = "presentation"
-            pages = self.containers.presentation(doc).slide_count
-        elif doc.kind == "gedcom":
-            artifact_type = "genealogical_report"
-        result = registrar.register_artifact(
-            doc.source,
-            artifact_type=artifact_type,
-            title=doc.state.title,
-            description=(
-                f"ingested by `{self.command}` from {doc.source.name}"
-            ),
-            pages=pages,
-            sha1=doc.sha1,
-        )
-        sources = self.containers.container_sources(doc)
-        derived: dict[str, str] = {}
-        if sources is not None:
-            derived = registrar.register_container_sources(
-                sources, doc.dir, title=doc.state.title
-            )
-            self.registered_media()[doc.sha1] = dict(derived)
-            left_out = len(sources.sources) - len(derived)
-            self.log(
-                f"  derived media: {len(derived)} registered"
-                + (
-                    f", {left_out} left out (never-ingest list)"
-                    if left_out
-                    else ""
-                )
-            )
-        return result.artifact_qid, derived
-
-    def registered_media(self) -> dict[str, dict[str, str]]:
-        """The derived media registered by the run, by the SHA-1 of
-        their container: each medium's QID by its SHA-1 (_register). They
-        are what a container's `caption` claims may take as their subject
-        (ADR-0039 §2.1, yizkr.pipeline.writer)."""
-        if not hasattr(self, "_registered_media"):
-            self._registered_media: dict[str, dict[str, str]] = {}
-        return self._registered_media
 
     def _container_sources(self, doc: DocumentRun):
         """The document's source projection, as the write key reads it."""

@@ -12,8 +12,8 @@ takes, and descriptions, within MediaWiki's and Wikibase's limits
 (#373); the never-ingest list (#29); and `ensure_self_typed`, which gives
 an item found without its kind that kind, stated in the item itself
 (#368; its use for the place-hierarchy pass's run item is tested in
-tests/unit/test_places.py). The orchestrator's write-time registration
-of a document runs here too, through its real `_step_register`. The flow
+tests/unit/test_places.py). The write's registration of a document runs
+here too, through the scratch driver's own WriteRegistration. The flow
 is also verified on a real stack: by the required lane's
 tests/fictional_integration/test_media_uploads.py, which checks what
 MediaWiki does with registration's uploads, and by the configured-stack
@@ -26,9 +26,12 @@ import copy
 import hashlib
 import itertools
 import json
+import subprocess
+import sys
 import time
 import unicodedata
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -3128,7 +3131,7 @@ class TestRegisterDerivedMedia:
         ]
 
 
-# -- the write's registration of a document (ScratchDriver._step_register) ----
+# -- the write's registration of a document (WriteRegistration) -------------
 
 
 def _source_png(shade: int) -> bytes:
@@ -3192,13 +3195,15 @@ def parts_of(wiki, whole: str) -> dict[str, dict[str, list[str]]]:
     return found
 
 
-class TestStepRegister:
-    """The orchestrator registers a document as its write begins
-    (ScratchDriver._step_register), through the registrar, on the in-memory
-    wiki."""
+class TestWriteRegistration:
+    """The scratch driver's registration of a document as its write begins
+    (WriteRegistration), through the registrar, on the in-memory wiki."""
 
     @staticmethod
     def orchestrator(tmp_path, wiki, files=(), exclusions=None):
+        """A scratch driver over a folder of `files`, (name, bytes) pairs:
+        (the driver, its registration with `wiki` as its client, the lines
+        it logs)."""
         from yizkr.pipeline.scratch import ScratchDriver
 
         folder = tmp_path / "corpus"
@@ -3212,16 +3217,16 @@ class TestStepRegister:
             exclusions=exclusions or ExclusionList(),
             log=lambda *a, **k: lines.append(" ".join(map(str, a))),
         )
-        orchestrator._client = wiki
-        return orchestrator, lines
+        registration = replace(orchestrator.registration, client=lambda: wiki)
+        return orchestrator, registration, lines
 
     def test_a_scan_is_registered_as_the_run_types_it(self, tmp_path):
         wiki = FakeWiki()
-        orchestrator, _ = self.orchestrator(
+        orchestrator, registration, _ = self.orchestrator(
             tmp_path, wiki, [("portrait-1890s.png", PORTRAIT)]
         )
         (doc,) = orchestrator.documents()
-        qid = orchestrator._step_register(doc)
+        qid = registration.register(doc)
         entity = wiki.entities[qid]
         assert label_of(wiki, qid) == "portrait-1890s"
         assert entity["descriptions"]["en"]["value"] == (
@@ -3231,7 +3236,7 @@ class TestStepRegister:
         assert strings(wiki, qid, "instance_of") == [ITEMS["artifact"]]
         # a second write finds it by its bytes, and writes nothing
         writes = wiki.writes
-        assert orchestrator._step_register(doc) == qid
+        assert registration.register(doc) == qid
         assert wiki.writes == writes
 
     def test_a_long_file_name_is_described_within_the_limit(self, tmp_path):
@@ -3242,9 +3247,11 @@ class TestStepRegister:
         wiki = StoringWiki()
         name = ("Hutmacherei zum Blauen Hut, Brunnenring 35, " * 6)[:230]
         name = name.strip(" ,") + ".png"
-        orchestrator, _ = self.orchestrator(tmp_path, wiki, [(name, PORTRAIT)])
+        orchestrator, registration, _ = self.orchestrator(
+            tmp_path, wiki, [(name, PORTRAIT)]
+        )
         (doc,) = orchestrator.documents()
-        qid = orchestrator._step_register(doc)
+        qid = registration.register(doc)
         entity = wiki.entities[qid]
         whole = f"ingested by `yizkr scratch run` from {name}"
         assert len(whole) > 250
@@ -3257,28 +3264,28 @@ class TestStepRegister:
         assert page.endswith("….png") and name_bytes(page) <= 231
         # a second write finds it by its bytes, and writes nothing
         writes = wiki.writes
-        assert orchestrator._step_register(doc) == qid
+        assert registration.register(doc) == qid
         assert wiki.writes == writes
 
     def test_a_gedcom_export_is_a_genealogical_report(self, tmp_path):
         wiki = FakeWiki()
-        orchestrator, _ = self.orchestrator(
+        orchestrator, registration, _ = self.orchestrator(
             tmp_path, wiki, [("example-family.ged", b"0 HEAD\n0 TRLR\n")]
         )
         (doc,) = orchestrator.documents()
-        qid = orchestrator._step_register(doc)
+        qid = registration.register(doc)
         assert strings(wiki, qid, "instance_of") == [
             ITEMS["genealogical_report"]
         ]
 
     def test_a_deck_its_slides_and_its_images(self, tmp_path):
         wiki = FakeWiki()
-        orchestrator, lines = self.orchestrator(tmp_path, wiki)
+        orchestrator, registration, lines = self.orchestrator(tmp_path, wiki)
         build_deck(orchestrator.folder / DECK)
         (doc,) = orchestrator.documents()
 
         # the record of the deck's media is made when the write finds none
-        deck = orchestrator._step_register(doc)
+        deck = registration.register(doc)
 
         assert strings(wiki, deck, "instance_of") == [ITEMS["presentation"]]
         parts = parts_of(wiki, deck)
@@ -3303,10 +3310,12 @@ class TestStepRegister:
 
         # a second write registers nothing again
         writes, requests = wiki.writes, len(wiki.media.requests)
-        again, _ = self.orchestrator(tmp_path / "again", wiki)
+        again, registered_again, _ = self.orchestrator(
+            tmp_path / "again", wiki
+        )
         build_deck(again.folder / DECK)
         (doc,) = again.documents()
-        assert again._step_register(doc) == deck
+        assert registered_again.register(doc) == deck
         assert (wiki.writes, len(wiki.media.requests)) == (writes, requests)
 
     def test_a_deck_built_again_seconds_later_is_found_by_its_bytes(
@@ -3321,26 +3330,28 @@ class TestStepRegister:
         clock = itertools.count(1_700_000_000, 2)
         monkeypatch.setattr(time, "time", lambda: next(clock))
         wiki = FakeWiki()
-        orchestrator, _ = self.orchestrator(tmp_path, wiki)
+        orchestrator, registration, _ = self.orchestrator(tmp_path, wiki)
         first = build_deck(orchestrator.folder / DECK).read_bytes()
         (doc,) = orchestrator.documents()
-        deck = orchestrator._step_register(doc)
+        deck = registration.register(doc)
 
         writes, entities = wiki.writes, set(wiki.entities)
-        again, _ = self.orchestrator(tmp_path / "again", wiki)
+        again, registered_again, _ = self.orchestrator(
+            tmp_path / "again", wiki
+        )
         assert build_deck(again.folder / DECK).read_bytes() == first
         (doc,) = again.documents()
-        assert again._step_register(doc) == deck
+        assert registered_again.register(doc) == deck
         assert (wiki.writes, set(wiki.entities)) == (writes, entities)
 
     def test_a_listed_image_is_left_out(self, tmp_path):
         wiki = FakeWiki()
-        orchestrator, lines = self.orchestrator(
+        orchestrator, registration, lines = self.orchestrator(
             tmp_path, wiki, exclusions=ExclusionList.parse(sha1(STUDIO))
         )
         build_deck(orchestrator.folder / DECK)
         (doc,) = orchestrator.documents()
-        orchestrator._step_register(doc)
+        registration.register(doc)
         assert "  derived media: 1 registered" in lines
         hashes = {
             hashed
@@ -3373,14 +3384,14 @@ class TestStepRegister:
         from yizkr.pipeline.document_state import DocumentRun
 
         wiki = Untouchable()
-        orchestrator, _ = self.orchestrator(tmp_path, wiki)
+        orchestrator, registration, _ = self.orchestrator(tmp_path, wiki)
         source = self.source_for_admission(orchestrator.folder, kind)
         doc = DocumentRun(source, orchestrator.state_dir)
         orchestrator.exclusions = ExclusionList.parse(
             sha1(source.read_bytes())
         )
         with pytest.raises(ExcludedMedia):
-            orchestrator._step_register(doc)
+            registration.register(doc)
         assert wiki.asked == []
         assert not doc.dir.exists()
 
@@ -3392,12 +3403,12 @@ class TestStepRegister:
         anything is published in its directory: for a deck or PDF, the
         inventory discovery prepared."""
         wiki = Untouchable()
-        orchestrator, _ = self.orchestrator(tmp_path, wiki)
+        orchestrator, registration, _ = self.orchestrator(tmp_path, wiki)
         source = self.source_for_admission(orchestrator.folder, kind)
         (doc,) = orchestrator.documents()
         source.write_bytes(RESCAN)  # after the run read its SHA-1
         with pytest.raises(RuntimeError, match="no longer has the bytes"):
-            orchestrator._step_register(doc)
+            registration.register(doc)
         assert wiki.asked == []
         assert not doc.dir.exists()
 
@@ -3406,15 +3417,15 @@ class TestStepRegister:
         earlier write gave an item (a person the writer minted, say) is
         taken: no duplicate label."""
         wiki = FakeWiki()
-        orchestrator, _ = self.orchestrator(
+        orchestrator, registration, _ = self.orchestrator(
             tmp_path,
             wiki,
             [("a-portrait.png", PORTRAIT), ("studio.png", RESCAN)],
         )
         first, second = orchestrator.documents()
-        orchestrator._step_register(first)
+        registration.register(first)
         wiki.item("studio")  # what the first write minted, between the two
-        qid = orchestrator._step_register(second)
+        qid = registration.register(second)
         assert label_of(wiki, qid) == f"studio [{sha1(RESCAN)[:8]}]"
         assert_labels_unique(wiki)
 
@@ -3422,11 +3433,81 @@ class TestStepRegister:
         """One registrar per write: the deck, its slides and its media in
         one reading of the instance."""
         wiki = FakeWiki()
-        orchestrator, _ = self.orchestrator(tmp_path, wiki)
+        orchestrator, registration, _ = self.orchestrator(tmp_path, wiki)
         build_deck(orchestrator.folder / DECK)
         (doc,) = orchestrator.documents()
-        orchestrator._step_register(doc)
+        registration.register(doc)
         assert wiki.reads == 1
+
+    def test_registration_asks_the_list_as_discovery_left_it(self, tmp_path):
+        """A glob names the deck's `image2.png`, and discovery gives the
+        list that image's SHA-1, so a file of the folder with those bytes
+        is no document of the run. The driver's registration asks the list
+        as discovery left it: those bytes, under a name no glob matches,
+        are refused before anything is asked of the wiki."""
+        from yizkr.pipeline.document_state import DocumentRun
+
+        wiki = Untouchable()
+        orchestrator, registration, _ = self.orchestrator(
+            tmp_path,
+            wiki,
+            [("studio.png", STUDIO)],
+            exclusions=ExclusionList.parse("image2.png"),
+        )
+        build_deck(orchestrator.folder / DECK)
+        assert [doc.source.name for doc in orchestrator.documents()] == [DECK]
+        studio = DocumentRun(
+            orchestrator.folder / "studio.png", orchestrator.state_dir
+        )
+        with pytest.raises(ExcludedMedia):
+            registration.register(studio)
+        assert wiki.asked == []
+
+    def test_each_registration_asks_the_driver_for_its_client(self, tmp_path):
+        """A reset drops the driver's wiki client, whose login it voided:
+        the driver's registration asks the driver for its client at each
+        registration, so the next one goes through the client the driver
+        gives then."""
+        from yizkr.pipeline.scratch import ScratchDriver
+
+        class OnWiki(ScratchDriver):
+            wiki = None
+
+            @property
+            def client(self):
+                return self.wiki
+
+        folder = tmp_path / "corpus"
+        folder.mkdir()
+        (folder / "portrait-1890s.png").write_bytes(PORTRAIT)
+        driver = OnWiki(
+            folder,
+            tmp_path / "state",
+            exclusions=ExclusionList(),
+            log=lambda *a, **k: None,
+        )
+        (doc,) = driver.documents()
+        first, second = FakeWiki(), FakeWiki()
+        driver.wiki = first
+        driver.registration.register(doc)
+        writes = first.writes
+        driver.wiki = second
+        qid = driver.registration.register(doc)
+        assert strings(second, qid, "media_sha1") == [doc.sha1]
+        assert first.writes == writes
+
+
+def test_the_write_registration_does_not_import_the_driver():
+    found = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, yizkr.pipeline.write_registration; "
+            "sys.exit('yizkr.pipeline.scratch' in sys.modules)",
+        ],
+        check=False,
+    )
+    assert found.returncode == 0
 
 
 class TestRegisterCommand:

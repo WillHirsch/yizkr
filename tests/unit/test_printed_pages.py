@@ -17,6 +17,7 @@ printed as page 4.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -66,7 +67,6 @@ from yizkr.pipeline.extract import (
     printed_page_number,
 )
 from yizkr.pipeline.review import claim_id
-from yizkr.pipeline.scratch import ScratchDriver
 from yizkr.pipeline.transcribe import (
     TRANSCRIPTION_PROMPT,
     PageProvenance,
@@ -875,9 +875,9 @@ class TestAnExcerpt:
     def test_its_part_of_keeps_the_physical_page(self, tmp_path):
         orchestrator, _reader = self.made(tmp_path)
         wiki = RegistrarWiki()
-        orchestrator._client = wiki
+        registration = replace(orchestrator.registration, client=lambda: wiki)
         doc = document(orchestrator, "booklet.pdf")
-        pdf = ScratchDriver._step_register(orchestrator, doc)
+        pdf = registration.register(doc)
         excerpt = excerpt_of(orchestrator, LETTER_SHA1)
-        image = ScratchDriver._step_register(orchestrator, excerpt)
+        image = registration.register(excerpt)
         assert part_of(wiki.entities[image]) == {(pdf, "6"): [pdf]}

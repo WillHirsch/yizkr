@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+from dataclasses import replace
 
 import pytest
 
@@ -94,7 +95,7 @@ from yizkr.pipeline.presentation import (
 from yizkr.pipeline.registrar import ExcludedMedia
 from yizkr.pipeline.report import build, render_markdown
 from yizkr.pipeline.rundir import RunDir
-from yizkr.pipeline.scratch import EXIT_OK, CorpusStage, ScratchDriver
+from yizkr.pipeline.scratch import EXIT_OK, CorpusStage
 from yizkr.pipeline.textlayer import png
 
 pytestmark = pytest.mark.usefixtures("fixed_capture")
@@ -527,10 +528,12 @@ class TestReuse:
 
 class TestRegistration:
     """The write registers a PDF's images as it registers a deck's
-    (ScratchDriver._step_register), on the in-memory wiki."""
+    (WriteRegistration), on the in-memory wiki."""
 
     @staticmethod
     def made(tmp_path, exclusions=None, **documents):
+        """A run over a folder of `documents`: (the driver, its
+        registration with the in-memory wiki as its client, that wiki)."""
         corpus = folder(tmp_path, **documents)
         options = {} if exclusions is None else {"exclusions": exclusions}
         orchestrator = run(
@@ -540,13 +543,15 @@ class TestRegistration:
             **options,
         )
         wiki = FakeWiki()
-        orchestrator._client = wiki
-        return orchestrator, wiki
+        registration = replace(orchestrator.registration, client=lambda: wiki)
+        return orchestrator, registration, wiki
 
     def test_an_item_per_image_part_of_its_pdf(self, tmp_path):
-        orchestrator, wiki = self.made(tmp_path, booklet=booklet())
+        orchestrator, registration, wiki = self.made(
+            tmp_path, booklet=booklet()
+        )
         doc = document(orchestrator, "booklet.pdf")
-        pdf = ScratchDriver._step_register(orchestrator, doc)
+        pdf = registration.register(doc)
         (image,) = [
             qid
             for qid in wiki.entities
@@ -567,26 +572,24 @@ class TestRegistration:
         assert name.endswith("page 6, image 1.png")
         assert wiki.drift() == []
         # kept for the PDF's write, whose captions may name it (#456)
-        assert orchestrator.registered_media()[doc.sha1] == {
-            LETTER_SHA1: image
-        }
+        assert registration.media[doc.sha1] == {LETTER_SHA1: image}
 
         # the excerpt's write finds its item, and registers nothing new
         writes = wiki.writes
         excerpt = excerpt_of(orchestrator, LETTER_SHA1)
-        assert ScratchDriver._step_register(orchestrator, excerpt) == image
+        assert registration.register(excerpt) == image
         assert wiki.writes == writes
 
     def test_an_excerpt_s_write_registers_each_pdf_that_places_it(
         self, tmp_path
     ):
-        orchestrator, wiki = self.made(
+        orchestrator, registration, wiki = self.made(
             tmp_path,
             booklet=booklet(SHARED_LETTER_IMAGE),
             reprint=reprint(SHARED_LETTER_IMAGE),
         )
         excerpt = excerpt_of(orchestrator, SHARED_LETTER_SHA1)
-        image = ScratchDriver._step_register(orchestrator, excerpt)
+        image = registration.register(excerpt)
         pdfs_ = {
             doc.source.name: strings(wiki, qid, "media_sha1")
             for doc in excerpt.containers
@@ -604,15 +607,14 @@ class TestRegistration:
     def test_foreign_metadata_cannot_change_the_registered_source(
         self, tmp_path
     ):
-        orchestrator, wiki = self.made(tmp_path, booklet=booklet())
+        orchestrator, _, wiki = self.made(tmp_path, booklet=booklet())
         doc = document(orchestrator, "booklet.pdf")
         record = json.loads((doc.dir / CONTAINER_INVENTORY).read_text())
         record["source"]["sha1"] = "b" * 40
         (doc.dir / CONTAINER_INVENTORY).write_text(json.dumps(record))
         again = run(tmp_path, orchestrator.folder, Reader({}))
-        again._client = wiki
         doc = document(again, "booklet.pdf")
-        ScratchDriver._step_register(again, doc)
+        replace(again.registration, client=lambda: wiki).register(doc)
         sources = saved_sources(doc.dir)
         assert sources.inventory.source.sha1 == doc.sha1
         assert list(sources.sources) == [LETTER_SHA1]
@@ -627,18 +629,18 @@ class TestRegistration:
         reader and the registrar ask the list of it by its SHA-1 alone
         (#525). It is read as an excerpt, registered with the booklet,
         and the excerpt's write finds its item."""
-        orchestrator, wiki = self.made(
+        orchestrator, registration, wiki = self.made(
             tmp_path,
             exclusions=ExclusionList.parse("page*\n"),
             booklet=booklet(),
         )
         assert LETTER_SHA1 in planned(orchestrator)
         doc = document(orchestrator, "booklet.pdf")
-        ScratchDriver._step_register(orchestrator, doc)
-        (image,) = orchestrator.registered_media()[doc.sha1].values()
+        registration.register(doc)
+        (image,) = registration.media[doc.sha1].values()
         assert strings(wiki, image, "media_sha1") == [LETTER_SHA1]
         excerpt = excerpt_of(orchestrator, LETTER_SHA1)
-        assert ScratchDriver._step_register(orchestrator, excerpt) == image
+        assert registration.register(excerpt) == image
 
     def test_reconstructed_deck_inventory_keeps_current_exclusions(
         self, tmp_path
@@ -652,14 +654,14 @@ class TestRegistration:
             exclusions=ExclusionList.parse("image2.png\n"),
         )
         wiki = FakeWiki()
-        orchestrator._client = wiki
+        registration = replace(orchestrator.registration, client=lambda: wiki)
         doc = document(orchestrator, "library-talk-2018.pptx")
         record = json.loads((doc.dir / CONTAINER_INVENTORY).read_text())
         record["container"] = "pdf"
         (doc.dir / CONTAINER_INVENTORY).write_text(json.dumps(record))
-        ScratchDriver._step_register(orchestrator, doc)
+        registration.register(doc)
         assert saved_sources(doc.dir).inventory.container == "presentation"
-        assert LETTER_SHA1 not in orchestrator.registered_media()[doc.sha1]
+        assert LETTER_SHA1 not in registration.media[doc.sha1]
         assert LETTER_SHA1 not in wiki.files.values()
         assert not [
             qid
@@ -672,7 +674,8 @@ class TestRegistration:
         """The talk and the booklet, which place the same bytes of the
         letter's top (the deck's `image2.jpg`), run under a list holding
         `listed`, and their containers registered on the in-memory wiki:
-        (orchestrator, wiki, reader, the booklet, the deck)."""
+        (orchestrator, its registration, wiki, reader, the booklet, the
+        deck)."""
         corpus = talk_folder(
             tmp_path, **{"booklet.pdf": booklet(SHARED_LETTER_IMAGE)}
         )
@@ -689,13 +692,13 @@ class TestRegistration:
             exclusions=ExclusionList.parse(f"{listed}\n"),
         )
         wiki = FakeWiki()
-        orchestrator._client = wiki
+        registration = replace(orchestrator.registration, client=lambda: wiki)
         pdf = document(orchestrator, "booklet.pdf")
         talk = document(orchestrator, "library-talk-2018.pptx")
         for doc in (pdf, talk):
             assert doc.state.status == BATCHED, doc.state.error
-            ScratchDriver._step_register(orchestrator, doc)
-        return orchestrator, wiki, reader, pdf, talk
+            registration.register(doc)
+        return orchestrator, registration, wiki, reader, pdf, talk
 
     @pytest.mark.parametrize(
         "listed",
@@ -711,8 +714,8 @@ class TestRegistration:
         neither reads it, neither marks it, no excerpt is made of it, and
         neither registers or uploads it. The tiny rule remains auxiliary
         rather than acquiring an independent source owner."""
-        orchestrator, wiki, reader, pdf, talk = self.talk_and_booklet(
-            tmp_path, listed
+        orchestrator, registration, wiki, reader, pdf, talk = (
+            self.talk_and_booklet(tmp_path, listed)
         )
         assert reader.read == []
         assert orchestrator._excerpts == {}
@@ -723,7 +726,7 @@ class TestRegistration:
                 doc.dir, SHARED_LETTER_SHA1
             ).exists()
         assert SHARED_LETTER_SHA1 not in saved_sources(pdf.dir).sources
-        registered = orchestrator.registered_media()
+        registered = registration.media
         assert SHARED_LETTER_SHA1 not in registered.get(pdf.sha1, {})
         # The tiny rule is auxiliary, not an independent source owner.
         assert registered[talk.sha1] == {}
@@ -756,13 +759,11 @@ class TestRegistration:
         assert orchestrator._excerpts == {}
         assert LETTER_SHA1 not in planned(orchestrator)
         wiki = FakeWiki()
-        orchestrator._client = wiki
+        registration = replace(orchestrator.registration, client=lambda: wiki)
         pdf = document(orchestrator, "booklet.pdf")
         assert pdf.state.status == BATCHED, pdf.state.error
-        ScratchDriver._step_register(orchestrator, pdf)
-        assert LETTER_SHA1 not in orchestrator.registered_media().get(
-            pdf.sha1, {}
-        )
+        registration.register(pdf)
+        assert LETTER_SHA1 not in registration.media.get(pdf.sha1, {})
         assert LETTER_SHA1 not in wiki.files.values()
 
     def test_a_glob_on_another_deck_image_leaves_the_booklet_s_in(
@@ -771,8 +772,8 @@ class TestRegistration:
         """An `image1.png` glob names the deck's rule alone: the letter's
         top is read, an excerpt placed by both, and registered with both,
         and only the rule is left out."""
-        orchestrator, wiki, reader, pdf, talk = self.talk_and_booklet(
-            tmp_path, "image1.png"
+        orchestrator, registration, wiki, reader, pdf, talk = (
+            self.talk_and_booklet(tmp_path, "image1.png")
         )
         assert {sha1 for _name, sha1 in reader.read} == {SHARED_LETTER_SHA1}
         excerpt = excerpt_of(orchestrator, SHARED_LETTER_SHA1)
@@ -780,16 +781,18 @@ class TestRegistration:
             "booklet.pdf",
             "library-talk-2018.pptx",
         ]
-        registered = orchestrator.registered_media()
+        registered = registration.media
         assert list(registered[pdf.sha1]) == [SHARED_LETTER_SHA1]
         assert list(registered[talk.sha1]) == [SHARED_LETTER_SHA1]
 
     def test_an_excerpt_the_list_names_now_is_refused(self, tmp_path):
-        orchestrator, wiki = self.made(tmp_path, booklet=booklet())
+        orchestrator, registration, wiki = self.made(
+            tmp_path, booklet=booklet()
+        )
         excerpt = excerpt_of(orchestrator, LETTER_SHA1)
         orchestrator.exclusions = ExclusionList.parse(f"{LETTER_SHA1}\n")
         with pytest.raises(ExcludedMedia):
-            ScratchDriver._step_register(orchestrator, excerpt)
+            registration.register(excerpt)
         assert not [
             qid
             for qid in wiki.entities

@@ -29,13 +29,16 @@ import json
 import re
 import unicodedata
 from argparse import Namespace
+from dataclasses import replace
 
 import pytest
 
+from tests.fixtures.document_processing import completed_run, this_run
 from tests.fixtures.identity import corpus, write_mapped
 from tests.fixtures.projected_media import project_media
 
-# the module, not its TestStepRegister, so pytest collects that class once
+# the module, not its TestWriteRegistration, so pytest collects that class
+# once
 from tests.unit import test_registrar
 from tests.unit.test_registrar import (
     IMAGE,
@@ -1093,19 +1096,21 @@ _WORDLESS = re.compile(r"Q[0-9]+|[0-9a-f]{12}|[a-z][a-z0-9-]*|[0-9TZ:.+-]+")
 
 
 class TestFlagsReachTheRunsAlerts:
-    orchestrator = staticmethod(test_registrar.TestStepRegister.orchestrator)
+    orchestrator = staticmethod(
+        test_registrar.TestWriteRegistration.orchestrator
+    )
 
     def test_a_flag_is_an_alert_of_the_write(self, tmp_path):
         wiki = FakeWiki()
         old = unhashed(
             wiki, "portrait-1890s", "File:Portrait-1890s.png", PORTRAIT
         )
-        orchestrator, lines = self.orchestrator(
+        orchestrator, registration, lines = self.orchestrator(
             tmp_path, wiki, [("portrait-1890s.png", PORTRAIT)]
         )
         (doc,) = orchestrator.documents()
 
-        qid = orchestrator._step_register(doc)
+        qid = registration.register(doc)
 
         alerts = orchestrator.rundir.alerts()
         assert [alert["check"] for alert in alerts] == [
@@ -1134,6 +1139,29 @@ class TestFlagsReachTheRunsAlerts:
             for line in lines
         )
 
+    def test_an_alert_names_the_invocation_whose_write_raised_it(
+        self, tmp_path
+    ):
+        """Each invocation of a run has a run directory of its own: the
+        driver's registration raises its alerts, and their events, in the
+        one the driver holds as it registers, the invocation that made the
+        run's batch, not one the driver held before the run."""
+        driver = completed_run(tmp_path)
+        (doc,) = driver.documents()
+        wiki = FakeWiki()
+        unhashed(wiki, doc.state.title, "File:Letter.txt", LETTER)
+
+        replace(driver.registration, client=lambda: wiki).register(doc)
+
+        (alert,) = [a for a in driver.rundir.alerts() if a["stage"] == "write"]
+        assert alert["check"] == UNHASHED_TITLE
+        assert alert["invocation"] == driver.rundir.invocation
+        assert [
+            event["check"]
+            for event in this_run(driver, "alert")
+            if event["stage"] == "write"
+        ] == [UNHASHED_TITLE]
+
     def test_no_alert_holds_a_documents_words(self, tmp_path):
         """No title, no file name: ids, hashes, names from the pipeline's
         vocabulary, and `true` (docs/ANOMALIES.md)."""
@@ -1144,11 +1172,11 @@ class TestFlagsReachTheRunsAlerts:
             "File:Letter-to-sipkje-1952.png",
             LETTER,
         )
-        orchestrator, lines = self.orchestrator(
+        orchestrator, registration, lines = self.orchestrator(
             tmp_path, wiki, [("letter-to-sipkje-1952.png", LETTER)]
         )
         (doc,) = orchestrator.documents()
-        orchestrator._step_register(doc)
+        registration.register(doc)
         alerts = orchestrator.rundir.alerts()
         assert len(alerts) == 2
 
@@ -1179,12 +1207,12 @@ class TestFlagsReachTheRunsAlerts:
         old = unhashed(
             wiki, "portrait-1890s", "File:Portrait-1890s.png", PORTRAIT
         )
-        orchestrator, _ = self.orchestrator(
+        orchestrator, registration, _ = self.orchestrator(
             tmp_path, wiki, [("portrait-1890s.png", PORTRAIT)]
         )
         (doc,) = orchestrator.documents()
-        qid = orchestrator._step_register(doc)
-        assert orchestrator._step_register(doc) == qid
+        qid = registration.register(doc)
+        assert registration.register(doc) == qid
         alerts = orchestrator.rundir.alerts()
         assert [(a["check"], a["artifact"], a["others"]) for a in alerts] == [
             (UNHASHED_TITLE, qid, [old]),
@@ -1192,12 +1220,12 @@ class TestFlagsReachTheRunsAlerts:
         ] * 2
         wiki.entities[old]["labels"]["en"]["value"] = "the Löbig portrait"
         del wiki.entities[old]["claims"][P["media_file"]]
-        assert orchestrator._step_register(doc) == qid
+        assert registration.register(doc) == qid
         assert len(orchestrator.rundir.alerts()) == 4
 
     def test_registration_alone_raises_no_alert(self, tmp_path):
         wiki = FakeWiki()
-        orchestrator, _ = self.orchestrator(
+        orchestrator, registration, _ = self.orchestrator(
             tmp_path,
             wiki,
             [
@@ -1206,33 +1234,31 @@ class TestFlagsReachTheRunsAlerts:
             ],
         )
         for doc in orchestrator.documents():
-            orchestrator._step_register(doc)
+            registration.register(doc)
         assert orchestrator.rundir.alerts() == []
 
     def test_a_flag_of_a_registration_cut_short_is_raised(self, tmp_path):
-        """A deck's registration fails at its media, after the deck's own
+        """A deck's registration fails at its images, after the deck's own
         item was made and flagged: the flag is still raised, as the next
         write would raise it again."""
-        wiki = FakeWiki()
-        orchestrator, _ = self.orchestrator(tmp_path, wiki)
-        old = unhashed(wiki, "Deck", "File:A.pptx", b"PK synthetic deck a")
-        deck = deck_file(tmp_path, "a")
-        doc = SimpleDoc(deck, "presentation")
-        directory = tmp_path / "state" / "a"
-        sources = project_media(directory, deck, [("image1.png", IMAGE, [1])])
-
-        def register(registrar, document):
-            registrar.register_artifact(deck, "presentation", "Deck")
-            wiki.refuse = lambda data: True
-            registrar.register_container_sources(
-                sources, directory, title="Deck"
-            )
-
-        orchestrator._register_document = register
         from yizkr.core.write_recovery import AmbiguousCreation
 
+        wiki = FakeWiki()
+        orchestrator, registration, _ = self.orchestrator(tmp_path, wiki)
+        deck = test_registrar.build_deck(
+            orchestrator.folder / test_registrar.DECK
+        )
+        (doc,) = orchestrator.documents()
+        old = unhashed(wiki, doc.state.title, "File:A.pptx", deck.read_bytes())
+        images = {
+            sha1(test_registrar.SHOP_FRONT),
+            sha1(test_registrar.STUDIO),
+        }
+        # the connection is lost as an image's item is written
+        wiki.refuse = lambda data: any(h in json.dumps(data) for h in images)
+
         with pytest.raises(AmbiguousCreation) as stopped:
-            orchestrator._step_register(doc)
+            registration.register(doc)
         assert isinstance(stopped.value.__cause__, WriteRefused)
         alerts = orchestrator.rundir.alerts()
         assert [alert["check"] for alert in alerts] == [
@@ -1240,6 +1266,7 @@ class TestFlagsReachTheRunsAlerts:
             SHARED_FILE,
         ]
         assert all(alert["others"] == [old] for alert in alerts)
+        assert {alert["medium"] for alert in alerts} == {doc.sha1[:12]}
 
 
 # -- a file listing that fails ------------------------------------------------
@@ -1304,34 +1331,26 @@ class TestAFailedListing:
         old = unhashed(
             wiki, "portrait-1890s", "File:Portrait-1890s.png", PORTRAIT
         )
-        orchestrator, _ = test_registrar.TestStepRegister.orchestrator(
-            tmp_path, wiki, [("portrait-1890s.png", PORTRAIT)]
+        orchestrator, registration, _ = (
+            test_registrar.TestWriteRegistration.orchestrator(
+                tmp_path, wiki, [("portrait-1890s.png", PORTRAIT)]
+            )
         )
         (doc,) = orchestrator.documents()
 
         with pytest.raises(RuntimeError, match="allimages"):
-            orchestrator._step_register(doc)
+            registration.register(doc)
 
         alerts = orchestrator.rundir.alerts()
         assert [(a["check"], a["others"]) for a in alerts] == [
             (UNHASHED_TITLE, [old])
         ]
         wiki.fails = False
-        qid = orchestrator._step_register(doc)
+        qid = registration.register(doc)
         assert [
             (a["check"], a["artifact"])
             for a in orchestrator.rundir.alerts()[1:]
         ] == [(UNHASHED_TITLE, qid), (SHARED_FILE, qid)]
-
-
-class SimpleDoc:
-    """The fields of a document `_step_register` reads beyond those its
-    registration does."""
-
-    def __init__(self, path, kind):
-        self.source = path
-        self.kind = kind
-        self.sha1 = sha1(path.read_bytes())
 
 
 class PagedListing:
@@ -1447,8 +1466,10 @@ def test_an_excerpts_write_raises_its_pdfs_flags_on_the_excerpt(tmp_path):
 
     pdf_bytes = b"%PDF synthetic family history of 2008"
     wiki = FakeWiki()
-    orchestrator, _ = test_registrar.TestStepRegister.orchestrator(
-        tmp_path, wiki, [("family-history-2008.pdf", pdf_bytes)]
+    orchestrator, registration, _ = (
+        test_registrar.TestWriteRegistration.orchestrator(
+            tmp_path, wiki, [("family-history-2008.pdf", pdf_bytes)]
+        )
     )
     (pdf,) = orchestrator.documents()
     # the image the PDF places once on its first page, its owner bound in
@@ -1468,7 +1489,7 @@ def test_an_excerpts_write_raises_its_pdfs_flags_on_the_excerpt(tmp_path):
         wiki, f"{pdf.state.title} — image1.png", "File:Shop.png", OTHER_IMAGE
     )
 
-    qid = orchestrator._step_register(excerpt)
+    qid = registration.register(excerpt)
 
     alerts = orchestrator.rundir.alerts()
     assert {alert["subject"] for alert in alerts} == {excerpt.sha1[:12]}

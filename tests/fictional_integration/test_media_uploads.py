@@ -553,9 +553,9 @@ IMAGE_NAME_FORM = IMAGE_FORM.format("-", "-")
 
 class Write(ScratchDriver):
     """A scratch run over one corpus folder whose write registers through
-    `lane_client`, with an empty never-ingest list. Its registration is the
-    scratch driver's own register step until write-time registration is a
-    component of its own (#865)."""
+    `lane_client`, with an empty never-ingest list, by the scratch driver's
+    own write registration (WriteRegistration), which asks the driver for
+    its client at each registration."""
 
     def __init__(self, where: Path, lane_client: WikiClient) -> None:
         super().__init__(
@@ -575,8 +575,8 @@ class Write(ScratchDriver):
         """The write's registration of the folder's one document: its QID,
         and its media's QIDs by SHA-1."""
         (document,) = self.documents()
-        qid = self._step_register(document)
-        return qid, self.registered_media()[document.sha1]
+        qid = self.registration.register(document)
+        return qid, self.registration.media[document.sha1]
 
 
 def written(where: Path, image: bytes, client: WikiClient):

@@ -50,10 +50,11 @@ the list names.
 **An item that may be an older artifact is flagged, never adopted.**
 Each registration of an artifact or a derived medium, of an item made or
 found, reports it for a person to look at (RegistrationFlag), raised by
-the scratch driver as an alert of the write (docs/ANOMALIES.md), while either
-condition holds: another item names as its `media file` a wiki file that
-holds its bytes (``shared-file``; every such file, as MediaWiki lists
-them by their SHA-1), or its title, its own label before its content
+the write's registration (yizkr.pipeline.write_registration) as an alert
+of the write (docs/ANOMALIES.md), while either condition holds: another
+item names as its `media file` a wiki file that holds its bytes
+(``shared-file``; every such file, as MediaWiki lists them by their
+SHA-1), or its title, its own label before its content
 tag, or the label one of its page fragments has before its content tag,
 is the label of an item with no hash, as it is or with the tag the
 writer gives a media object's item under a label it may not take

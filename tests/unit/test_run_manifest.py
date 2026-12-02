@@ -123,9 +123,7 @@ class Run(IsolatedDriver):
         kwargs.setdefault("llm", "claude-code")
         kwargs.setdefault("log", quiet)
         super().__init__(*args, **kwargs)
-
-    def _step_register(self, doc):
-        return "Q23"
+        self.registration.register = lambda doc: "Q23"
 
     def _step_extract(self, doc, transcription):
         def extract():

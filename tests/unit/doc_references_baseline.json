@@ -67,7 +67,7 @@
   "src/yizkr/pipeline/resolve.py": {"removed-number": 1},
   "src/yizkr/pipeline/review.py": {"removed-number": 2},
   "src/yizkr/pipeline/rundiff.py": {"removed-number": 2},
-  "src/yizkr/pipeline/scratch.py": {"removed-number": 12},
+  "src/yizkr/pipeline/scratch.py": {"removed-number": 8},
   "src/yizkr/pipeline/scratchwrite.py": {"removed-number": 7},
   "src/yizkr/pipeline/stages.py": {"removed-number": 1},
   "src/yizkr/pipeline/text_storage.py": {"removed-number": 2},
