@@ -5558,6 +5558,15 @@ class TestTheAnomalyPage:
             alerts=alerts,
         )
 
+    @staticmethod
+    def configured(monkeypatch):
+        """Give publish-site the settings of a wiki with no query service,
+        so a command that goes on to build the site raises SparqlError
+        there, before it writes anything or asks the network."""
+        monkeypatch.setenv("WIKIBASE_URL", "http://wiki.invalid")
+        monkeypatch.setenv("MW_ADMIN_NAME", "site-test")
+        monkeypatch.setenv("MW_ADMIN_PASS", "not-a-password")
+
     def test_each_finding_is_counted_once(self, tmp_path, vocabulary):
         site, summary = self.site(tmp_path, vocabulary, self.alerted(tmp_path))
         page = (site / "anomalies.html").read_text()
@@ -5676,8 +5685,12 @@ class TestTheAnomalyPage:
     ):
         # a run the runs directory does not hold is refused before the
         # site is built, never replaced by no run or by another: not by
-        # the run of that id in the default runs directory either
+        # the run of that id in the default runs directory either. With
+        # the settings, a command that went on past the run would reach
+        # the build and raise there, so a refusal below is not one of
+        # missing settings
         monkeypatch.chdir(tmp_path)
+        self.configured(monkeypatch)
         RunDir(DEFAULT_RUNS / ALERTED_RUN).update_manifest(run_id=ALERTED_RUN)
         runs = tmp_path / "runs"
         runs.mkdir()
@@ -5699,3 +5712,22 @@ class TestTheAnomalyPage:
         assert status == EXIT_REFUSED
         assert ALERTED_RUN in capsys.readouterr().err
         assert not out.exists()
+
+    def test_publish_site_with_no_run_named_goes_on_to_build(
+        self, tmp_path, monkeypatch
+    ):
+        # with no run named, the command looks for none: it is not
+        # refused, even where the runs directory does not exist, and goes
+        # on to build the site. The build stops at the query service the
+        # settings do not name
+        monkeypatch.chdir(tmp_path)
+        self.configured(monkeypatch)
+        argv = [
+            "publish-site",
+            "--out",
+            str(tmp_path / "site"),
+            "--runs",
+            str(tmp_path / "no-runs"),
+        ]
+        with pytest.raises(sparql.SparqlError):
+            cli.main(argv)
