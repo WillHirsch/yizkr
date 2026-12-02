@@ -52,7 +52,7 @@ from tests.fixtures.corpus.verdicts import BY_PAIR, Mention, Verdict
 from tests.fixtures.records import record_answer
 
 from yizkr.pipeline.llm import ClaudeCodeClient
-from yizkr.pipeline.scratch import PREFLIGHT_PROMPT
+from yizkr.pipeline.preflight import PREFLIGHT_PROMPT
 from yizkr.pipeline.transcription_record import document_classes
 
 CLI = "9.9.9"

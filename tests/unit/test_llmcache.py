@@ -32,6 +32,7 @@ import pytest
 from tests.fixtures import records
 from tests.fixtures.document_processing import (
     ScriptedDriver,
+    preflight_as,
     quiet,
     this_run,
 )
@@ -65,6 +66,7 @@ from yizkr.pipeline.llmcache import (
     call_key,
     wrap,
 )
+from yizkr.pipeline.preflight import Preflight
 from yizkr.pipeline.provider_sessions import SessionStore
 from yizkr.pipeline.rundir import RunDir, run_state
 from yizkr.pipeline.scratch import PreflightFailed, ScratchDriver
@@ -3521,9 +3523,11 @@ class TestThePipeline:
             def _engine(self, role):
                 return engine
 
-            def _preflight_models(self, past):
-                # the preflight's calls bypass the cache (test_scratch.py)
-                pass
+        class Callless(Preflight):
+            def call_problems(self, past):
+                # the preflight's calls go to the engine directly, past
+                # the cache and the run's engine (test_scratch.py)
+                raise AssertionError("a trivial call before the refusal")
 
         repo = a_repository(tmp_path, monkeypatch)
         monkeypatch.setenv("YIZKR_LLM_MODEL", "claude-opus-5-5")
@@ -3533,6 +3537,7 @@ class TestThePipeline:
             llm="anthropic", cache_dir=repo / "cache",
             exclusions=ExclusionList(), min_free=0, log=quiet,
         )  # fmt: skip
+        driver.preflight = preflight_as(Callless, driver.preflight)
         with pytest.raises(PreflightFailed, match="git work tree"):
             driver.run()
         assert engine.calls == []

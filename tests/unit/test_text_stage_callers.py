@@ -9,6 +9,7 @@ import json
 
 import pytest
 
+from tests.fixtures.document_processing import HostlessPreflight, preflight_as
 from tests.fixtures.semantic_acceptance import source_case
 from tests.unit.test_run_provenance import fixed_capture  # noqa: F401
 from tests.unit.test_text_stages import ScriptedClient, birth_answer
@@ -111,11 +112,6 @@ def test_text_callers_preserve_the_same_proposals_and_advisory_critique(
         "exclusions": ExclusionList(),
         "log": lambda *_a, **_k: None,
     }
-    # The script owns no provider or deployed service to preflight.
-    monkeypatch.setattr(ScratchDriver, "_preflight_host", lambda self: None)
-    monkeypatch.setattr(
-        ScratchDriver, "_preflight_models", lambda self, past: None
-    )
     driver = ScratchDriver(
         folder,
         state,
@@ -124,6 +120,8 @@ def test_text_callers_preserve_the_same_proposals_and_advisory_critique(
         cache_dir=tmp_path / "cache",
         **options,
     )
+    # The script owns no provider or deployed service to preflight.
+    driver.preflight = preflight_as(HostlessPreflight, driver.preflight)
     assert driver.run() == 0
     (doc,) = driver.documents()
     run_batch = ClaimBatch.model_validate_json(doc.batch.read_text())
