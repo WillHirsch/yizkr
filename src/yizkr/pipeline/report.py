@@ -102,9 +102,10 @@ in, which the operator keeps private (their anomaly thresholds name
 them). No other line of report.md names a language: an alert is counted
 by its check and stage, never by its value or limit. The place links
 extraction derived are counted by their coverage's counts, its reasons
-folded into the step's vocabulary (LEFT_OUT_REASONS); of their side
-output only the local IDs and indices of the rows derived are kept,
-never the names it gives the links left out.
+folded into the step's vocabulary (LEFT_OUT_REASONS); their side output
+is read only for the local IDs and indices of the rows derived, never
+for the names it gives the links left out, and those are read for the
+joins alone: none of them is stored.
 
 Some counts need what the run directory does not hold, and the report
 says so (NOT_AVAILABLE) rather than count none: depicts proposals, since
@@ -116,7 +117,8 @@ in CORPUS_DIR/site/ gives their total and their count by property, and
 a record of a site stage that did not count them gives none); and flags
 by tier and class, until a stage makes them (`_flags` is where the
 report reads them); and the place links extraction derived, until an
-extraction of the run has counted them in its coverage (`_place_links`).
+extraction of the run has counted them in its coverage
+(`_aggregate_place_links`).
 A corpus stage's attention reasons are shown by
 label alone, never counted: each is one reason of the stage's one
 attempt, and its figures are in the section of what the stage made
@@ -1677,7 +1679,9 @@ def _derived_findings(
     places the critique stage lists (`critique.artifact_places`); and
     those on a `within` entry of an added mention, whose entity is that
     mention and whose container is set. None where a claim was derived
-    and the batch is not the model the critique read it as."""
+    and the views are not the models the critique read them as: the batch
+    or the transcription is not of its model's shape, or the transcription
+    completed and its view is missing or cannot be read."""
     mentions, claims = rows
     if claims and models is None:
         return None
@@ -3739,7 +3743,8 @@ def _aggregate_place_links(documents: dict[str, Document]) -> dict[str, Any]:
     (LINKS_UNCOUNTED), never as 0. The extractions counted whose side
     output does not list the rows they derived (`unlisted`) are in neither
     join; of the others, the critique's findings on the rows derived, by
-    category, in those with a critique view, and the rows derived by what
+    category, in those with a critique view whose views the join reads
+    (`_derived_findings`), and the rows derived by what
     the assignment path's own checks make of them, in those whose views
     the checks observed. A run none of whose extractions counts them gives
     the section as not available, with the extractions not counted."""
