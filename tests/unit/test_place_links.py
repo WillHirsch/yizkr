@@ -17,6 +17,7 @@ its own name; and Mockburg-Süd, a village of Kreis Mockburg.
 from __future__ import annotations
 
 import json
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -241,7 +242,14 @@ def extract(
     manifest: list[dict],
     claims: list[dict],
     transcription: Transcription | None = None,
+    *,
+    claimed: int = 0,
+    restated: int = 0,
 ) -> Extracted:
+    """The extraction of `manifest` and the chunk's `claims` from
+    `transcription`, whose coverage must count what its side output lists
+    and the links a claim of the batch already gives: `claimed` by a
+    model's claim, `restated` by a claim derived from an earlier link."""
     transcription = transcription or reading()
     state = tmp_path / "state"
     extractor = ChunkedClaimExtractor(
@@ -256,9 +264,18 @@ def extract(
         extractor,
         transcription,
     )
-    # every reason is one of the fixed vocabulary, counted as listed
-    assert set(found.reasons()) <= VOCABULARY
-    assert found.counts["links_left_out"] == len(found.reasons())
+    # every reason is one of the fixed vocabulary, and the coverage counts
+    # the rows and the links the side output lists
+    reasons = found.reasons()
+    assert set(reasons) <= VOCABULARY
+    assert found.counts == {
+        "mentions_added": len(found.added),
+        "claims_derived": len(found.derived),
+        "links_claimed": claimed,
+        "links_restated": restated,
+        "links_left_out": len(reasons),
+        "left_out_by_reason": dict(Counter(reasons)),
+    }
     return found
 
 
@@ -387,12 +404,11 @@ class TestALinkAClaimAlreadyGives:
             tmp_path,
             [hildegard(), flackfeld(*CONTAINERS), mockburg],
             [born(), claim("e2", prop, "e3", CHAIN)],
+            claimed=1,
         )
         assert found.links() == [("Kreis Mockburg", "Hesse")]
         assert found.derived[0].subject.local_id == "e3"
         assert [entity.label for entity in found.added] == ["Hesse"]
-        assert found.counts["links_claimed"] == 1
-        assert found.counts["claims_derived"] == 1
         assert found.reasons() == []
 
     def test_two_records_that_state_one_pair_give_one_claim(self, tmp_path):
@@ -407,6 +423,7 @@ class TestALinkAClaimAlreadyGives:
                 place("e3", "Kreis Mockburg", [2], ("Hesse", own)),
             ],
             [born()],
+            restated=1,
         )
         assert found.links() == [
             ("Fläckfeld", "Kreis Mockburg"),
@@ -414,8 +431,6 @@ class TestALinkAClaimAlreadyGives:
         ]
         assert found.derived[1].source.transcription_excerpt.text == CHAIN
         assert [entity.label for entity in found.added] == ["Hesse"]
-        assert found.counts["links_restated"] == 1
-        assert found.counts["claims_derived"] == 2
 
 
 class TestNoBridge:
