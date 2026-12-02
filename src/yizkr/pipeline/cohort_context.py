@@ -7,7 +7,9 @@ inserted into the graph roster or passed to an adjudication prompt.
 A creation choice of the same request, before its mention's assignment is
 accepted, is a sibling rather than a candidate: the mentions that block
 against its reviewed entity list it, whether it is proposed, authorized or
-created. ``OperationSiblings`` checks, inside an application, each
+created. Its item, once a curator types it, is a candidate of each
+``assign`` choice whose mention blocks against it, and of no sibling's
+creation choice. ``OperationSiblings`` checks, inside an application, each
 remaining creation against the siblings the operation has already made.
 """
 
@@ -97,12 +99,28 @@ class ContextCandidate(_Record):
 
 class ContextMention(_Record):
     match: MentionMatch
+    # every candidate, as an ``assign`` choice of the mention is shown it
     candidates: tuple[ContextCandidate, ...]
     pending: tuple[CreationContext, ...]
     blockers: tuple[str, ...]
     # the creating mentions, other than this one, whose reviewed entity
     # this mention blocks against
     siblings: tuple[str, ...] = ()
+    # for a creating mention, the candidates that are sibling creations'
+    # items, its own included, which its creation choices are not shown
+    withheld: tuple[str, ...] = ()
+
+    def shown(self, operation: str) -> tuple[ContextCandidate, ...]:
+        """The candidates a choice of ``operation`` for this mention is
+        shown: every one for an ``assign`` choice, and for a creation
+        choice all but the withheld sibling items."""
+        if operation == "assign":
+            return self.candidates
+        return tuple(
+            candidate
+            for candidate in self.candidates
+            if candidate.qid not in self.withheld
+        )
 
 
 class CohortCandidates(_Record):
@@ -337,13 +355,15 @@ def matching_candidates(
     item, its own entity blocks against: the row an authorization of that
     review gives before its item exists, so the list stays the same as a
     sibling is authorized and created. A sibling's item that the graph's
-    roster holds, once a curator types it, is likewise no candidate of any
-    creating mention, its own included: ``OperationSiblings`` blocks each
-    remaining creation against that row before authorizing it. Any other
-    mention whose entity blocks against that row has the item as a
-    candidate, bound through the creation's recovered binding, so an
-    assignment's reviewer sees it. Once a sibling's assignment is
-    accepted, its creation is an ordinary candidate.
+    roster holds, once a curator types it, is a candidate, bound through
+    the creation's recovered binding, of each mention whose entity blocks
+    against that row, so every ``assign`` choice's reviewer sees it, that
+    of a creating mention included. A creating mention lists such items,
+    its own included, as ``withheld``: its creation choices are not shown
+    them (``ContextMention.shown``), since ``OperationSiblings`` blocks
+    each remaining creation against that row before authorizing it. Once
+    a sibling's assignment is accepted, its creation is an ordinary
+    candidate.
     """
     creating = dict(creating or {})
     graph = match_cohort(
@@ -377,14 +397,7 @@ def matching_candidates(
         key = (match.artifact_sha1, match.local_id)
         selected = operational.get(key, ())
         pending = tuple(c for c in selected if c.binding is None)
-        withheld = (
-            set(sibling_items) if match.mention_id in creating else set()
-        )
-        by_qid = {
-            candidate.qid: []
-            for candidate in match.candidates
-            if candidate.qid not in withheld
-        }
+        by_qid = {candidate.qid: [] for candidate in match.candidates}
         for creation in selected:
             if creation.binding is not None:
                 by_qid.setdefault(creation.binding.qid, []).append(creation)
@@ -394,7 +407,7 @@ def matching_candidates(
         previous = (previous_qids or {}).get(
             (match.artifact_sha1, match.local_id), ()
         )
-        for qid in sorted(set(previous) - withheld):
+        for qid in sorted(set(previous)):
             by_qid.setdefault(qid, [])
             for creation in ordinary:
                 if (
@@ -505,6 +518,9 @@ def matching_candidates(
                         if mention != match.mention_id
                     )
                 ),
+                withheld=tuple(sorted(sibling_items.keys() & by_qid.keys()))
+                if match.mention_id in creating
+                else (),
             )
         )
     return CohortCandidates(
@@ -519,9 +535,9 @@ class OperationSiblings:
     It starts from the sibling creations (``CohortCandidates.creating``)
     bound in the context the operation captured, an earlier attempt's
     included, with the terms their items hold then and the graph's row of
-    an item a curator has typed, which preparation shows as no candidate
-    of a creating mention, and takes each creation the operation makes as
-    it is made. Within the operation no other writer changes an item, so a
+    an item a curator has typed, which preparation shows to no sibling's
+    creation choice, and takes each creation the operation makes as it is
+    made. Within the operation no other writer changes an item, so a
     creation's terms are those of its initial payload, and its candidacy
     comes from its own authorization rather than from the query service."""
 

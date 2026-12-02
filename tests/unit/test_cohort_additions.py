@@ -870,8 +870,21 @@ def test_a_curator_typing_an_interrupted_creation_keeps_every_approval(
         ).binding.qid == (made)
 
 
+def choice_statuses(review):
+    """Each choice's application status, by its mention and operation."""
+    proposals = {p.id: p for p in review.proposals}
+    return {
+        (
+            proposals[app.proposal_id].mentions[0],
+            proposals[app.proposal_id].operation,
+        ): app.status
+        for app in review.projection.applications
+    }
+
+
+@pytest.mark.parametrize("rejected_creation", [False, True])
 def test_an_assignment_returns_to_review_for_a_typed_sibling_item(
-    stack, tmp_path
+    stack, tmp_path, rejected_creation
 ):
     """A register's assignment and two creations: the operation is stopped
     once the first creation's item is written, and a curator then makes
@@ -881,7 +894,11 @@ def test_an_assignment_returns_to_review_for_a_typed_sibling_item(
     bound candidate, beside its target, while both creation approvals
     stand. The same scope refuses with no effect until the assignment is
     decided again, then accepts it to its target and the interrupted
-    creation with its item."""
+    creation with its item. With ``rejected_creation``, the assigned
+    mention was first proposed as a new entity too, a choice the curator
+    rejected, so that its mention is creating: its creation choice is
+    shown no sibling's item and its rejection stands, while its
+    assignment is shown the typed item all the same."""
     wiki, client = stack
     cohort = generate(Scale(sources=2, mentions=3, shared=1 / 3, claims=0))
     with ReviewStore(tmp_path / "review.sqlite") as store:
@@ -903,10 +920,24 @@ def test_an_assignment_returns_to_review_for_a_typed_sibling_item(
             for m in first.source.mentions
         }
         wiki.query_service.synchronize()
+        (shared,) = (m for m in second.source.mentions if m.shared)
+        if rejected_creation:
+            initial = two.prepare_identities(new_entities(second))
+            ids = mention_ids(initial, second)
+            for proposal in initial.review.proposals:
+                store.decide(
+                    proposal.id,
+                    proposal.revision,
+                    expected_digest=proposal.digest,
+                    outcome="reject"
+                    if proposal.mentions == (ids[shared.local_id],)
+                    else "approve",
+                    actor="fictional curator",
+                    time="2026-01-01T12:00:00Z",
+                )
         prepared = two.prepare_identities(new_entities(second, entities))
         ids = mention_ids(prepared, second)
         decide_open(store, prepared.review)
-        (shared,) = (m for m in second.source.mentions if m.shared)
         target = entities[shared.person.key]
         local = tuple(m.local_id for m in second.source.mentions)
         before = set(wiki.entities)
@@ -920,14 +951,18 @@ def test_an_assignment_returns_to_review_for_a_typed_sibling_item(
         wiki.query_service.synchronize()
 
         current = two.prepare_identities()
-        assert statuses(current.review) == {
-            ids[m.local_id]: "needs_review" if m.shared else "applied"
+        expected = {
+            (ids[m.local_id], "new_entity"): "applied"
             for m in second.source.mentions
+            if rejected_creation or not m.shared
         }
+        expected[ids[shared.local_id], "assign"] = "needs_review"
+        assert choice_statuses(current.review) == expected
         (assign,) = (
             p
             for p in current.review.proposals
             if p.mentions == (ids[shared.local_id],)
+            and p.operation == "assign"
         )
         candidates = assign.basis["evidence"]["cohort_candidates"][
             "candidates"

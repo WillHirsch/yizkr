@@ -188,15 +188,18 @@ def _sibling(mention, entity):
     }
 
 
-def _candidate_basis(context, match, creating, represented=None):
-    """A choice's cohort evidence. The candidates leave out the request's
-    unaccepted creations, the choice's own among them: an interrupted
-    retry expects the exact creation's own result, whose source
-    interpretation and original payload are reviewed separately, and each
-    other one the blocker offers is listed as a sibling, by its mention
-    and reviewed entity."""
+def _candidate_basis(context, match, creating, operation, represented=None):
+    """The cohort evidence of a choice of ``operation`` for a mention. The
+    candidates leave out the request's unaccepted creations, the choice's
+    own among them: an interrupted retry expects the exact creation's own
+    result, whose source interpretation and original payload are reviewed
+    separately, and each other one the blocker offers is listed as a
+    sibling, by its mention and reviewed entity. A creating mention's
+    creation choice is not shown a sibling's item even once a curator
+    types it; an ``assign`` choice is shown every candidate
+    (``ContextMention.shown``)."""
     candidates = []
-    for candidate in match.candidates:
+    for candidate in match.shown(operation):
         entry = {
             "qid": candidate.qid,
             "binding": (
@@ -285,16 +288,17 @@ def prepare_cohort_additions(
     blocker offers for its mention, and leaves every creating mention's
     authorization, its own included, out of its candidates and pending
     creations. A creating mention's item is no candidate of any creating
-    mention's choice, even once a curator types the item; an ``assign``
-    choice whose mention blocks against the typed item's row has it as a
-    candidate, bound through the creation's recovered binding. A sibling is
-    named by mention, never by proposal or authorization, and shown by the
-    label, aliases and kind its review shows, so its entry does not change
-    while it is proposed, approved, authorized or created, and a change in
-    that entity returns to review only the choices that list it. Once a
-    sibling's assignment is accepted, its creation is an ordinary
-    candidate, and a choice still unassigned that listed it needs review
-    again.
+    mention's ``new_entity`` choice, even once a curator types the item;
+    every ``assign`` choice whose mention blocks against the typed item's
+    row, one whose mention also holds a ``new_entity`` choice included,
+    has it as a candidate, bound through the creation's recovered binding.
+    A sibling is named by mention, never by proposal or authorization, and
+    shown by the label, aliases and kind its review shows, so its entry
+    does not change while it is proposed, approved, authorized or created,
+    and a change in that entity returns to review only the choices that
+    list it. Once a sibling's assignment is accepted, its creation is an
+    ordinary candidate, and a choice still unassigned that listed it needs
+    review again.
 
     ``represented`` names the entities that an assigned mention among the
     clustered sources represents. Given, each candidate of a choice derived
@@ -412,6 +416,7 @@ def prepare_cohort_additions(
                 context,
                 by_mention[mention.id],
                 creating,
+                proposal.operation,
                 _marks(proposal.origin, prior, represented),
             )
         evidence[_EVIDENCE] = graph_basis
