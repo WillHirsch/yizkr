@@ -47,6 +47,32 @@ no such pairing. A value whose statement cites no run item reads
 identity section lists. A value with no `stated in` block that cites a
 run item or reads "curator" says that it cites no source.
 
+The queue pages say where a reviewer can look, each row linked to its
+entity: a person's page, an artifact's, or else the entity in the wiki.
+They list the query library's under-witnessed statements, as its query
+gives them, under each process item a statement's run references name
+(a statement that names two is listed under each), headed as a person
+page describes a run item; its unreferenced statements; its unclassified
+entities, a row for each type hint, linked to the query's example
+entity; and the new singletons: each identity origin whose method is
+`identity_singleton`, the identity map's for a mention with no candidate
+pair, that records no human confirmation and, where the graph names
+scratch runs, whose original run is one of them, taken from the
+identity-provenance rows the build reads for the identity pages. The
+under-witnessed queue counts distinct `stated in` targets, so a second
+machine reading of one source, by any model or run, adds no witness. A
+queue whose query the query service does not answer says so on its page,
+a warning is logged, and the rest of the site is built.
+
+The anomaly page shows a run's anomaly alerts, which are not in the
+graph: the caller hands them in (RunAlerts), the scratch run's site stage
+its own run's and `yizkr publish-site` those of a run it is named, and
+with none the page says that no run was named. It names the run, and
+counts each finding (a document or the run, a stage and a check) once,
+new when any of its alerts is new and carried otherwise, as the run
+report counts them (docs/RUN_REPORT.md, "Anomalies"), each with the
+items its alerts name by QID.
+
 Design constraints:
 
 * Generates FROM THE LIVE ENDPOINT (curator decision): the site
@@ -907,6 +933,22 @@ RUN_ITEM_PROPERTIES = frozenset(
     }
 )
 
+# the under-witnessed queue, the query library's under-witnessed-statements
+# query rendered as it stands (``{queue}``), with each process item that a
+# listed statement's `inferred from extraction run` blocks cite: a row for
+# each statement and process item, so that a statement whose blocks cite
+# two is listed under each. The queue's own rows are one a statement.
+QUEUE_RUNS_QUERY = """\
+SELECT ?statement ?subject ?subjectLabel ?propertyLabel ?value ?valueLabel
+       ?precision ?source ?queueRun
+WHERE {{
+  {{
+{queue}
+  }}
+  ?statement prov:wasDerivedFrom/pr:{inferred_from_extraction_run} ?queueRun .
+}}
+"""
+
 # the newest revision of an entity the query service has taken in
 NEWEST_REVISION_QUERY = """\
 PREFIX schema: <http://schema.org/>
@@ -977,7 +1019,9 @@ NAV = (
     '<a href="{root}gallery.html">Gallery</a>'
     '<a href="{root}places.html">Places</a>'
     '<a href="{root}identity.html">Identity</a>'
-    '<a href="{root}inconsistencies.html">Inconsistencies</a></nav>'
+    '<a href="{root}inconsistencies.html">Inconsistencies</a>'
+    '<a href="{root}queues.html">Queues</a>'
+    '<a href="{root}anomalies.html">Anomalies</a></nav>'
 )
 
 
@@ -1581,6 +1625,89 @@ def read_run_items(rows: Iterable[dict]) -> dict[str, RunItem]:
     }
 
 
+@dataclass(frozen=True)
+class RunAlerts:
+    """A run's anomaly alerts, for the anomaly page: the run's id, and
+    each line of its alerts file as a dict, as the run directory reads
+    them, every invocation's (docs/ANOMALIES.md, "An alert")."""
+
+    run: str
+    alerts: tuple[dict, ...] = ()
+
+
+@dataclass
+class Finding:
+    """One anomaly finding (``findings``): its document, by the first 12
+    hex digits of its SHA-1 ("" for the run itself), its stage and its
+    check; "new" when any of its alerts is new, else "carried"; how many
+    alerts it has; each document kind they state; the value and the
+    limit the last of them states; and each item they name by QID, a
+    registration flag's item and those it is flagged against."""
+
+    subject: str
+    stage: str
+    check: str
+    status: str = "carried"
+    alerts: int = 0
+    kinds: set[str] = field(default_factory=set)
+    value: str = ""
+    limit: str = ""
+    items: set[str] = field(default_factory=set)
+
+
+QID = re.compile(r"Q[1-9][0-9]*")
+
+
+def alert_text(value: object) -> str:
+    """A field of an alert as text: a string as it is, a number or a
+    yes or no as JSON writes it, and "" for anything else."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bool | int | float):
+        return json.dumps(value)
+    return ""
+
+
+def findings(alerts: Iterable[dict]) -> list[Finding]:
+    """A run's alerts as its findings, each (document or run, stage,
+    check) once, new when any of its alerts is new and carried
+    otherwise, as the run report counts them (docs/RUN_REPORT.md,
+    "Anomalies"), in the order of their document, the run's first, then
+    of their stage and check. A stage, check or document an alert gives
+    as no text is unstated, as the report reads it: a stage or a check as
+    "?", a document as the run."""
+
+    def text(alert: dict, name: str) -> str:
+        value = alert.get(name)
+        return value if isinstance(value, str) else ""
+
+    found: dict[tuple[str, str, str], Finding] = {}
+    for alert in alerts:
+        key = (
+            text(alert, "subject"),
+            text(alert, "stage") or "?",
+            text(alert, "check") or "?",
+        )
+        finding = found.setdefault(key, Finding(*key))
+        finding.alerts += 1
+        if alert.get("status") == "new":
+            finding.status = "new"
+        if text(alert, "kind"):
+            finding.kinds.add(text(alert, "kind"))
+        finding.value = alert_text(alert.get("value"))
+        finding.limit = alert_text(alert.get("limit"))
+        others = alert.get("others")
+        for named in [
+            alert.get("artifact"),
+            *(others if isinstance(others, list) else []),
+        ]:
+            if isinstance(named, str) and QID.fullmatch(named):
+                finding.items.add(named)
+    return sorted(
+        found.values(), key=lambda each: (each.subject, each.stage, each.check)
+    )
+
+
 # the run-level process kind of the item a reviewed claim application
 # creates and cites as its statements' run
 REVIEWED_APPLICATION = "reviewed-claim-application"
@@ -1597,6 +1724,20 @@ RANKS = {
     "PreferredRank": "preferred rank",
     "DeprecatedRank": "deprecated rank",
 }
+
+
+# what a queue's page says when the query service did not answer its query
+NOT_ANSWERED = (
+    "<p>The query service did not answer this queue's query, so the queue "
+    "is not listed here. The build's log gives the error.</p>"
+)
+# how the unclassified page names the empty type hint
+NO_HINT = "no type hint"
+
+
+def counted(count: int, noun: str) -> str:
+    """`count` with `noun`, made plural with "s" for any count but 1."""
+    return f"{count} {noun}{'' if count == 1 else 's'}"
 
 
 def review_html(item: RunItem) -> str:
@@ -1655,11 +1796,19 @@ def stages_html(item: RunItem) -> list[str]:
 
 class SiteBuilder:
     def __init__(
-        self, config: Config, out_dir: Path, run=None, vocabulary=None
+        self,
+        config: Config,
+        out_dir: Path,
+        run=None,
+        vocabulary=None,
+        alerts: RunAlerts | None = None,
     ):
         self.config = config
         self.out = out_dir
         self.run = run or sparql.runner(config)
+        # the anomaly alerts of the run the anomaly page shows; None when
+        # no run was named
+        self.alerts = alerts
         if vocabulary is None:
             properties, items = WikiClient(config).vocabulary()
         else:
@@ -1876,6 +2025,45 @@ class SiteBuilder:
         )
 
     @cached_property
+    def run_findings(self) -> list[Finding]:
+        """The findings of the run whose alerts the site was given
+        (``findings``); none when no run was named."""
+        return findings(() if self.alerts is None else self.alerts.alerts)
+
+    def _queue_runs_query(self) -> str:
+        """QUEUE_RUNS_QUERY over the library's under-witnessed query as it
+        stands."""
+        return prefix_block(self.config.concept_uri) + QUEUE_RUNS_QUERY.format(
+            queue=render(
+                self.templates["under-witnessed-statements"],
+                self.properties,
+                self.items,
+            ),
+            inferred_from_extraction_run=self.properties[
+                "inferred_from_extraction_run"
+            ],
+        )
+
+    def _queue(self, name: str, query: str) -> list[dict] | None:
+        """The rows of the queue `name`'s query, or None when the query
+        service does not answer it: a queue over a whole corpus can take
+        longer than the client waits, so a failure is logged and shown on
+        the queue's page, and never stops the site."""
+        try:
+            return self.run(query)
+        except (sparql.SparqlError, OSError, ValueError) as error:
+            # a refusal, a transport failure (a timeout, an unreachable
+            # service: OSError) or an answer that does not decode
+            # (ValueError, which JSONDecodeError is)
+            logger.warning(
+                "the %s queue is not listed: the query service did not "
+                "answer its query (%s)",
+                name,
+                str(error)[:300],
+            )
+            return None
+
+    @cached_property
     def scratch_runs(self) -> list[str]:
         """The scratch runs whose run items the instance holds, read once
         for the build (query_scratch_runs)."""
@@ -2058,6 +2246,16 @@ class SiteBuilder:
             self.run(self._instance_query(UNIONS_QUERY)),
             self.run(self._instance_query(UNION_END_DATES_QUERY)),
         )
+        under_witnessed = self._queue(
+            "under-witnessed", self._queue_runs_query()
+        )
+        unreferenced = self._queue(
+            "unreferenced", self._library_query("unreferenced-statements")
+        )
+        unclassified = self._queue(
+            "unclassified", self._library_query("unclassified-entities")
+        )
+        singletons = self.new_singletons(identity)
         self.people = {qid_of(row, "person"): row for row in people}
         self.artifact_qids = {qid_of(row, "artifact") for row in artifacts}
         self.artifact_labels = {
@@ -2137,6 +2335,25 @@ class SiteBuilder:
         self._write(
             "inconsistencies.html", self.inconsistencies_page(inconsistencies)
         )
+        queues = {
+            "under_witnessed": self.under_witnessed(under_witnessed),
+            "unreferenced": unreferenced,
+            "unclassified": unclassified,
+        }
+        self._write(
+            "under-witnessed.html",
+            self.under_witnessed_page(queues["under_witnessed"]),
+        )
+        self._write("unreferenced.html", self.unreferenced_page(unreferenced))
+        self._write("unclassified.html", self.unclassified_page(unclassified))
+        self._write("new-singletons.html", self.singletons_page(singletons))
+        self._write("anomalies.html", self.anomalies_page())
+        counts = {
+            name: None if listed is None else len(listed)
+            for name, listed in queues.items()
+        }
+        counts["new_singletons"] = sum(map(len, singletons.values()))
+        self._write("queues.html", self.queues_page(counts))
         return {
             "out": str(self.out),
             "people": len(people),
@@ -2163,6 +2380,14 @@ class SiteBuilder:
                 inconsistencies
             ),
             "scratch_runs": self.scratch_runs,
+            # the statements, type hints and origins each queue lists, None
+            # for a queue the query service did not answer; and the
+            # findings of the run whose alerts the anomaly page shows, None
+            # when no run was named
+            "queues": counts,
+            "anomaly_findings": None
+            if self.alerts is None
+            else len(self.run_findings),
         }
 
     def artifact_links(
@@ -3043,17 +3268,20 @@ class SiteBuilder:
         return f'<span class="source">{named}, {place}</span>'
 
     def process_html(self, item: RunItem) -> str:
-        """One run item a value's process blocks cite: its QID, linked to
-        its item in the wiki, what its own statements say of review
-        (``review_html``), and what its stages record (``stages_html``)."""
+        """One run item a value's process blocks cite, in the muted style
+        of a value's processes (``process_text``)."""
+        return f'<span class="process">{self.process_text(item)}</span>'
+
+    def process_text(self, item: RunItem) -> str:
+        """A run item as HTML: its QID, linked to its item in the wiki,
+        what its own statements say of review (``review_html``), and what
+        its stages record (``stages_html``)."""
         link = (
             f'<a href="{esc(self.config.wikibase_url)}/wiki/Item:'
             f'{esc(item.qid)}">{esc(item.qid)}</a>'
         )
-        return (
-            f'<span class="process">process {link}: '
-            + "; ".join([review_html(item), *stages_html(item)])
-            + "</span>"
+        return f"process {link}: " + "; ".join(
+            [review_html(item), *stages_html(item)]
         )
 
     def asserted_statements(
@@ -4003,6 +4231,394 @@ class SiteBuilder:
         body.append("</table>")
         return self._page("Inconsistencies", "".join(body))
 
+    # -- the queues and the anomalies ---------------------------------------
+
+    def entity_link(self, qid: str, label: str) -> str:
+        """`label` (the id `qid` where it is empty) linked from a page at
+        the site's root to the page the site builds for the entity: a
+        person's, badged as ``person_link`` badges them, or an artifact's;
+        otherwise to the entity in the wiki."""
+        text = label or qid
+        if qid in self.people:
+            return self.person_link(qid, text, root="")
+        if qid in self.artifact_qids:
+            return f'<a href="artifacts/{esc(qid)}.html">{esc(text)}</a>'
+        return (
+            f'<a href="{esc(self.config.wikibase_url)}/wiki/'
+            f'Special:EntityPage/{esc(qid)}">{esc(text)}</a>'
+        )
+
+    def queue_value(self, row: dict, where: str) -> str:
+        """A queue row's ?value as HTML: a value its source does not state
+        as UNSTATED_VALUE, a time at its stated precision (``format_time``,
+        naming `where` if it refuses one), an entity by its label, linked
+        (``entity_link``), a monolingual text quoted in its language, and
+        any other value as its text."""
+        value = row.get("value", {})
+        raw = value.get("value", "")
+        if unknown_value(row):
+            return esc(UNSTATED_VALUE)
+        if value.get("datatype", "").endswith("dateTime"):
+            return esc(format_time(raw, cell(row, "precision"), where))
+        if raw.startswith(f"{self.config.concept_uri}/entity/"):
+            return self.entity_link(
+                qid_of(row, "value"), cell(row, "valueLabel")
+            )
+        if value.get("xml:lang"):
+            return f'<q lang="{esc(value["xml:lang"])}">{esc(raw)}</q>'
+        return esc(raw)
+
+    @staticmethod
+    def under_witnessed(
+        rows: list[dict] | None,
+    ) -> dict[str, tuple[dict, tuple[str, ...]]] | None:
+        """QUEUE_RUNS_QUERY's rows as the under-witnessed statements, by
+        their statement nodes: each statement's first row, and the QIDs of
+        the process items its run references name, each once, in the order
+        of their QIDs; None for a queue the query service did not
+        answer."""
+        if rows is None:
+            return None
+        first: dict[str, dict] = {}
+        runs: dict[str, set[str]] = defaultdict(set)
+        for row in rows:
+            statement = cell(row, "statement")
+            first.setdefault(statement, row)
+            runs[statement].add(qid_of(row, "queueRun"))
+        return {
+            statement: (row, tuple(sorted(runs[statement], key=natural_order)))
+            for statement, row in first.items()
+        }
+
+    def new_singletons(
+        self, origins: dict[str, list[IdentityOrigin]]
+    ) -> dict[str, list[IdentityOrigin]]:
+        """The new singletons among the identity origins (``origins``, by
+        the QID of their entity), by the same QID: each origin whose
+        method is `identity_singleton` and that records no human
+        confirmation and, where the graph names scratch runs
+        (``scratch_runs``), whose original run is one of them."""
+        method = self.items.get("identity_singleton")
+        runs = set(self.scratch_runs)
+        found = {
+            qid: [
+                origin
+                for origin in listed
+                if origin.method == method
+                and not origin.confirmations
+                and (not runs or origin.origin_run in runs)
+            ]
+            for qid, listed in origins.items()
+        }
+        return {qid: listed for qid, listed in found.items() if listed}
+
+    def under_witnessed_page(
+        self, statements: dict[str, tuple[dict, tuple[str, ...]]] | None
+    ) -> str:
+        """The under-witnessed queue (``under_witnessed``), under each
+        process item its statements' run references name, each headed as
+        a person page describes a run item (``process_text``), from what
+        the run items' query read of it; a statement that names two is
+        listed under each. Under each, a row for each statement: its
+        subject (``entity_link``), its property, its value
+        (``queue_value``) and the one source target it is stated in."""
+        body = [
+            "<h1>Under-witnessed statements</h1>",
+            '<p class="sub">machine statements that only one source '
+            "states, as the query library's under-witnessed query lists "
+            "them: each cites an extraction run, is stated in exactly one "
+            "source target, and has no statement beside it on the same "
+            "subject and property that cites no run. It says how few "
+            "sources state a value, not how closely anyone has looked at "
+            "it, nor whether it is true. The query counts "
+            "distinct <em>stated in</em> targets, not models or runs, so a "
+            "second machine reading of the same source, by any model or "
+            "run, adds no witness; a page fragment and its whole are two "
+            "targets. Each statement is listed under the process item its "
+            "run reference names, and under each of two where it names "
+            "two.</p>",
+        ]
+        if statements is None:
+            body.append(NOT_ANSWERED)
+            return self._page("Under-witnessed statements", "".join(body))
+        by_run: dict[str, list[dict]] = defaultdict(list)
+        for row, runs in statements.values():
+            for run in runs:
+                by_run[run].append(row)
+        body.append(
+            f"<p>{counted(len(statements), 'statement')} under "
+            f"{counted(len(by_run), 'process item')}.</p>"
+        )
+        for run in sorted(by_run, key=natural_order):
+            item = self.run_items.get(run) or RunItem(qid=run)
+            body.append(f"<h2>{self.process_text(item)}</h2>")
+            body.append(
+                "<table><tr><th>About</th><th>Property</th><th>Value</th>"
+                "<th>Stated in</th></tr>"
+            )
+            for row in sorted(
+                by_run[run],
+                key=lambda each: (
+                    natural_order(
+                        cell(each, "subjectLabel") or qid_of(each, "subject")
+                    ),
+                    cell(each, "propertyLabel"),
+                    cell(each, "statement"),
+                ),
+            ):
+                subject = qid_of(row, "subject")
+                source = qid_of(row, "source")
+                where = f"{subject} statement {qid_of(row, 'statement')}"
+                body.append(
+                    "<tr><td>"
+                    + self.entity_link(subject, cell(row, "subjectLabel"))
+                    + f"</td><td>{esc(cell(row, 'propertyLabel'))}</td>"
+                    f"<td>{self.queue_value(row, where)}</td><td>"
+                    + self.entity_link(
+                        source, self.artifact_labels.get(source, "")
+                    )
+                    + "</td></tr>"
+                )
+            body.append("</table>")
+        return self._page("Under-witnessed statements", "".join(body))
+
+    def unreferenced_page(self, rows: list[dict] | None) -> str:
+        """The query library's unreferenced statements: a row for each,
+        its entity (``entity_link``), its property and its statement's
+        id."""
+        body = [
+            "<h1>Unreferenced statements</h1>",
+            '<p class="sub">statements that cite no reference at all, as '
+            "the query library's unreferenced-statements query lists them. "
+            "Every statement must cite the artifact that asserts it, so "
+            "each row is a defect to mend, and the queue is expected to be "
+            "empty.</p>",
+        ]
+        if rows is None:
+            body.append(NOT_ANSWERED)
+            return self._page("Unreferenced statements", "".join(body))
+        body.append(f"<p>{counted(len(rows), 'statement')}.</p>")
+        if rows:
+            body.append(
+                "<table><tr><th>About</th><th>Property</th>"
+                "<th>Statement</th></tr>"
+            )
+            for row in rows:
+                entity = qid_of(row, "entity")
+                body.append(
+                    "<tr><td>"
+                    + self.entity_link(entity, cell(row, "entityLabel"))
+                    + f"</td><td>{esc(cell(row, 'propertyLabel'))}</td>"
+                    f"<td><code>{esc(qid_of(row, 'statement'))}</code></td>"
+                    "</tr>"
+                )
+            body.append("</table>")
+        return self._page("Unreferenced statements", "".join(body))
+
+    def unclassified_page(self, rows: list[dict] | None) -> str:
+        """The query library's unclassified entities: a row for each type
+        hint, with how many entities carry it, how many artifacts state
+        it, and the query's example entity (``entity_link``); the empty
+        hint as NO_HINT."""
+        body = [
+            "<h1>Unclassified entities</h1>",
+            '<p class="sub">entities a source says exist that no modelled '
+            "kind expresses, held under the holding class with the English "
+            "type hint their source gives, as the query library's "
+            "unclassified-entities query lists them: a row for each hint, "
+            "compared in lower case, with how many entities carry it, how "
+            "many artifacts state it, and one of them as an example. An "
+            "entity with two hints counts under each, and one held without "
+            f"a hint under &ldquo;{esc(NO_HINT)}&rdquo;. What to add to the "
+            "vocabulary, or defer, is the owner's decision: nothing is "
+            "added from this page.</p>",
+        ]
+        if rows is None:
+            body.append(NOT_ANSWERED)
+            return self._page("Unclassified entities", "".join(body))
+        body.append(f"<p>{counted(len(rows), 'type hint')}.</p>")
+        if rows:
+            body.append(
+                "<table><tr><th>Type hint</th><th>Entities</th>"
+                "<th>Artifacts</th><th>Example</th></tr>"
+            )
+            for row in rows:
+                hint = cell(row, "typeHint")
+                shown = esc(hint) if hint else f"<em>{esc(NO_HINT)}</em>"
+                body.append(
+                    f"<tr><td>{shown}</td>"
+                    f"<td>{esc(cell(row, 'entities'))}</td>"
+                    f"<td>{esc(cell(row, 'artifacts'))}</td><td>"
+                    + self.entity_link(
+                        qid_of(row, "example"), cell(row, "exampleLabel")
+                    )
+                    + "</td></tr>"
+                )
+            body.append("</table>")
+        return self._page("Unclassified entities", "".join(body))
+
+    def singletons_page(self, origins: dict[str, list[IdentityOrigin]]) -> str:
+        """The new singletons (``new_singletons``): each entity by its
+        label (``entity_link``), with its new singleton origins
+        (``origins_html``), in the order of their labels."""
+        runs = ", ".join(
+            f"<code>{esc(run)}</code>" for run in self.scratch_runs
+        )
+        body = [
+            "<h1>New singletons</h1>",
+            '<p class="sub">identity origins the identity map made from a '
+            "single mention with no candidate pair (the method "
+            "<em>singleton</em>) that no person has confirmed"
+            + (
+                f", from the scratch runs whose run items the instance holds "
+                f"({runs})"
+                if runs
+                else ""
+            )
+            + ". Each may be someone or something the corpus names once, or "
+            "one the map did not join to another of its mentions; confirming "
+            "it, or joining it to another, is a reviewer's decision. Each "
+            "origin names its process record by its digest.</p>",
+            f"<p>{counted(sum(map(len, origins.values())), 'origin')}.</p>",
+        ]
+        for qid in sorted(
+            origins, key=lambda q: (natural_order(origins[q][0].label or q), q)
+        ):
+            body.append(
+                f"<h3>{self.entity_link(qid, origins[qid][0].label)} "
+                f"({esc(qid)})</h3>" + self.origins_html(origins[qid])
+            )
+        return self._page("New singletons", "".join(body))
+
+    def anomalies_page(self) -> str:
+        """The anomaly page: the findings (``run_findings``) of the run
+        whose alerts the site was given, the run named, each finding with
+        its document, kind, stage, check, whether it is new, how many
+        alerts it has, the last one's value and limit, and the items its
+        alerts name (``entity_link``); or, with no run, that no run was
+        named."""
+        body = ["<h1>Anomalies</h1>"]
+        if self.alerts is None:
+            body.append(
+                "<p>No run was named, so this page shows no run's "
+                "anomalies. A scratch run's site stage shows its own run's; "
+                "<code>yizkr publish-site --run RUN</code> shows those of "
+                "the run it names.</p>"
+            )
+            return self._page("Anomalies", "".join(body))
+        run = self.alerts.run
+        found = self.run_findings
+        body.append(
+            f'<p class="sub">the anomaly alerts of run <code>{esc(run)}'
+            "</code>: signals for the operator that an output may look "
+            "wrong; no check changes, moves or drops an output or a claim. "
+            "Each finding (a document, or the run itself, a stage and a "
+            "check) is counted once, as the run report counts them: new "
+            "when any of its alerts was new (on an output the engine "
+            "answered in the run), carried otherwise. A run invoked again "
+            "keeps every invocation's alerts, its rechecks' among them.</p>"
+        )
+        if self.scratch_runs and run not in self.scratch_runs:
+            body.append(
+                "<p>This instance holds the writes of "
+                + ", ".join(
+                    f"<code>{esc(each)}</code>" for each in self.scratch_runs
+                )
+                + f", not of run <code>{esc(run)}</code>: a run can keep an "
+                "earlier run's writes, and its own alerts are shown "
+                "here.</p>"
+            )
+        new = sum(each.status == "new" for each in found)
+        body.append(
+            f"<p>{counted(len(found), 'finding')} ({new} new, "
+            f"{len(found) - new} carried) from "
+            f"{counted(len(self.alerts.alerts), 'alert')}.</p>"
+        )
+        if found:
+            body.append(
+                "<table><tr><th>Document</th><th>Kind</th><th>Stage</th>"
+                "<th>Check</th><th>New or carried</th><th>Alerts</th>"
+                "<th>Last value</th><th>Items</th></tr>"
+            )
+            for each in found:
+                document = (
+                    f"<code>{esc(each.subject)}</code>"
+                    if each.subject
+                    else "the run"
+                )
+                value = esc(each.value) + (
+                    f" (limit {esc(each.limit)})" if each.limit else ""
+                )
+                items = ", ".join(
+                    self.entity_link(qid, self.artifact_labels.get(qid, ""))
+                    for qid in sorted(each.items, key=natural_order)
+                )
+                body.append(
+                    f"<tr><td>{document}</td>"
+                    f"<td>{esc(', '.join(sorted(each.kinds)))}</td>"
+                    f"<td>{esc(each.stage)}</td><td>{esc(each.check)}</td>"
+                    f"<td>{each.status}</td><td>{each.alerts}</td>"
+                    f"<td>{value}</td><td>{items}</td></tr>"
+                )
+            body.append("</table>")
+        return self._page("Anomalies", "".join(body))
+
+    def queues_page(self, counts: dict[str, int | None]) -> str:
+        """The queues' index: each queue's page with how much it lists
+        (``counts``, by the summary's names), or that the query service
+        did not answer its query, and the anomaly page with its run's
+        findings, or that no run was named."""
+
+        def listed(count: int | None, noun: str) -> str:
+            if count is None:
+                return "its query was not answered"
+            return counted(count, noun)
+
+        entries = [
+            (
+                "under-witnessed.html",
+                "Under-witnessed statements",
+                listed(counts["under_witnessed"], "statement"),
+            ),
+            (
+                "unreferenced.html",
+                "Unreferenced statements",
+                listed(counts["unreferenced"], "statement"),
+            ),
+            (
+                "unclassified.html",
+                "Unclassified entities, by type hint",
+                listed(counts["unclassified"], "type hint"),
+            ),
+            (
+                "new-singletons.html",
+                "New singletons",
+                counted(counts["new_singletons"], "identity origin"),
+            ),
+            (
+                "anomalies.html",
+                "Anomalies",
+                "no run named"
+                if self.alerts is None
+                else f"{counted(len(self.run_findings), 'finding')} "
+                f"of run <code>{esc(self.alerts.run)}</code>",
+            ),
+        ]
+        return self._page(
+            "Queues",
+            "<h1>Queues</h1>"
+            '<p class="sub">where a reviewer can look: what the query '
+            "library's review queues list, the identity origins of single "
+            "mentions that no person has confirmed, and a run's anomalies. "
+            "Being listed in a queue does not make a value wrong, and being "
+            "left out does not make one checked.</p><ul>"
+            + "".join(
+                f'<li><a href="{page}">{name}</a> ({said})</li>'
+                for page, name, said in entries
+            )
+            + "</ul>",
+        )
+
 
 def query_service_probe(config: Config):
     """A reader of what the instance's query service shows now: called,
@@ -4016,7 +4632,15 @@ def query_service_probe(config: Config):
     return probe
 
 
-def publish_site(config: Config, out_dir: Path, clean: bool = False) -> dict:
+def publish_site(
+    config: Config,
+    out_dir: Path,
+    clean: bool = False,
+    alerts: RunAlerts | None = None,
+) -> dict:
+    """Build the site from the instance `config` names into `out_dir`,
+    removing it first with `clean`; the anomaly page shows `alerts`, a
+    run's, or says that no run was named."""
     if clean and out_dir.exists():
         shutil.rmtree(out_dir)
-    return SiteBuilder(config, out_dir).build()
+    return SiteBuilder(config, out_dir, alerts=alerts).build()

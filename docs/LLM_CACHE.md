@@ -261,7 +261,7 @@ The scratch driver gives each run a state directory under `var/scratch/<run id>/
 | --- | --- | --- |
 | `run.json` | the driver at start (merged, replaced atomically) | everything |
 | `events.jsonl` | the stage runner, the driver, the LLM cache, the engine's call reports, the anomaly checks | the monitor, the report, run state, the call estimate |
-| `alerts.jsonl` | the anomaly checks | the monitor, the report |
+| `alerts.jsonl` | the anomaly checks | the monitor, the report, the run diff, and the site's anomaly page (the site stage, `yizkr publish-site --run`) |
 | `control.jsonl` | the monitor, the anomaly checks, `yizkr scratch pause\|resume\|abort`; the driver's start marker, and the requests it carries into an invocation | the driver |
 
 ### `run.json`

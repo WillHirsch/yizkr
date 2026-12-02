@@ -32,7 +32,7 @@ Non-GEDCOM documents run transcription, extraction and critique in that order. G
 | Register | Deterministic instance I/O | Original batches and identity map for preflight; source bytes, titles, common inventory source bindings and structural placements | Artifact/media/fragment items and uploaded files; `R/corpus/register/record.json` with artifact and derived-media QIDs, refusals and failures; updated write-phase state |
 | Write | Deterministic claim preparation and instance I/O | Original batches, identity map, registration record, run metadata and write-phase state | Referenced Wikibase statements and marked extraction-run items; `R/corpus/write/record.json`; updated write-phase state and, on completion, instance-contents record |
 | Places | LLM selection among existing places, deterministic link validation and instance I/O | Completed write, registration and identity records; written batches' source-stated container chains; transcription views; live place roster and containment | `R/corpus/places/record.json` and `responses.json`; source-attributed containment statements; updated write-phase and instance-contents records |
-| Site | Deterministic rendering from live instance queries | Expected run from the reset record and revision from write/places records; instance vocabulary and WDQS results | `R/corpus/site/site/` containing the private site; `R/corpus/site/record.json` with disagreement and privacy counts |
+| Site | Deterministic rendering from live instance queries | Expected run from the reset record and revision from write/places records; instance vocabulary and WDQS results; the run's own `R/alerts.jsonl` | `R/corpus/site/site/` containing the private site; `R/corpus/site/record.json` with disagreement and privacy counts |
 
 The barrier waits until every document has completed its required stages or failed. Corpus stages receive only completed documents: `needs attention` qualifies, while a failed document does not. A pause or abort that leaves unfinished stages holds the barrier. The driver prioritizes one canary of each kind, then schedules the remaining documents stage by stage. Image extraction, including a canary, waits for its matching container transcriptions so that interpretation context does not depend on discovery order. The data dependencies below do not imply that every document runs end to end before the next starts.
 
@@ -365,13 +365,14 @@ flowchart LR
     wait --> build["Query and render private site<br/>deterministic + instance I/O"]
     vocabulary[("Instance vocabulary mapping")] --> build
     wdqs --> build
+    alerts[("R/alerts.jsonl<br/>this run's anomaly alerts")] --> build
     build --> site[("R/corpus/site/site/<br/>HTML, CSS and timeline JSON")]
     build --> record[("R/corpus/site/record.json<br/>disagreement and privacy counts")]
 ```
 
 When run items were written or reused, the site stage waits for WDQS to expose the expected scratch run and the newest revision recorded by write or places, rather than only checking that the endpoint answers. With no run items, it builds without waiting for a nonexistent run marker. The doubled `site/site/` is the actual output path: the first directory is the corpus stage, the second is its site artifact.
 
-The site includes possibly-living people and is a private view of the development graph. Its stage record preserves different-source disagreement totals and counts by property, along with possibly-living and release-by-cause counts. The report can read these after the next instance reset without querying the graph that was replaced.
+The site includes possibly-living people and is a private view of the development graph. Its queue pages list the graph's under-witnessed statements under each process item they cite, its unreferenced statements, its unclassified entities by type hint and the new singletons, the identity origins of single mentions that no person has confirmed, from this instance's scratch runs. Its anomaly page shows this run's own alerts, every invocation's, rechecks included, each finding counted once as the [run report](RUN_REPORT.md#what-it-shows) counts it, and names the run: when the run kept an earlier run's writes, that run is not the one the pages' header names. Its stage record preserves different-source disagreement totals and counts by property, along with possibly-living and release-by-cause counts. The report can read these after the next instance reset without querying the graph that was replaced.
 
 Implementation: [site stage](../src/yizkr/pipeline/scratchwrite.py) and [site builder](../src/yizkr/staticsite.py).
 

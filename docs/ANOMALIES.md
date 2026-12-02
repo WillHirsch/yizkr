@@ -1,6 +1,6 @@
 # Anomaly checks
 
-An unattended whole-corpus run (ADR-0025) has to say when its outputs look wrong while it unfolds, and stop a slice that is futile without stopping the rest. The anomaly checks do that. They are cheap and call no model. They raise alerts for the operator, the live monitor ([docs/MONITOR.md](MONITOR.md)) and the run report ([docs/RUN_REPORT.md](RUN_REPORT.md)), and a check marked fail-fast pauses its slice through the run's control file.
+An unattended whole-corpus run (ADR-0025) has to say when its outputs look wrong while it unfolds, and stop a slice that is futile without stopping the rest. The anomaly checks do that. They are cheap and call no model. They raise alerts for the operator, the live monitor ([docs/MONITOR.md](MONITOR.md)), the run report ([docs/RUN_REPORT.md](RUN_REPORT.md)) and the private site's anomaly page, which a scratch run's site stage builds with its own run's alerts and `yizkr publish-site --run` with those of the run it names ([docs/ARCHITECTURE.md](ARCHITECTURE.md#queries-and-private-exploration)), and a check marked fail-fast pauses its slice through the run's control file.
 
 Alerts are signals. No check changes, moves or drops an output or a claim (ADR-0002): a batch with an alert on it goes on exactly as it would without one.
 

@@ -47,7 +47,7 @@ from yizkr.core.instance import (
 )
 from yizkr.pipeline import report, scratch, scratchwrite
 from yizkr.pipeline.document_state import DocumentRun
-from yizkr.pipeline.rundir import PROGRESS
+from yizkr.pipeline.rundir import PROGRESS, RunDir
 from yizkr.pipeline.scratch import CORPUS_DIR, CorpusContext, ScratchDriver
 from yizkr.pipeline.scratchwrite import ScratchWriteRefused
 from yizkr.pipeline.writer import REFUSAL_REASONS
@@ -202,6 +202,8 @@ class Run:
         self.newest: int | None = None
         self.now = 0.0
         self.sites: list = []
+        # the alerts each build's anomaly page was given
+        self.site_alerts: list = []
         self.lines: list[str] = []
         # the scratch runs the query service shows; by default those the
         # instance's run items name, with no lag
@@ -266,8 +268,9 @@ class Run:
             self.wiki.writes if self.newest is None else self.newest
         )
 
-    def _site(self, config, out):
+    def _site(self, config, out, alerts):
         self.sites.append(out)
+        self.site_alerts.append(alerts)
         return {"people": 2, "artifacts": 3}
 
     def _shown(self, config) -> list[str]:
@@ -815,13 +818,46 @@ class TestTheSite:
         assert run.sites == [run.run_dir / CORPUS_DIR / "site" / "site"]
         assert run.record("site")["run_id"] == "run-1"
 
+    def test_the_anomaly_page_is_given_the_run_s_own_alerts(self, run):
+        """The build's anomaly page is given every alert the run's
+        directory holds, by the run's id, a new and a carried alert of one
+        finding alike, and not the alerts of another run."""
+        other = RunDir(run.tmp_path / "runs" / "run-0")
+        other.alert(
+            stage="extraction",
+            check="zero-claims",
+            subject="aaaaaaaaaaaa",
+            value=1,
+            carried=False,
+        )
+        run.past_the_barrier(until="write")
+        for carried in (False, True):
+            run.driver.rundir.alert(
+                stage="transcription",
+                check="transcription-sparse",
+                subject="0123456789ab",
+                value=12,
+                carried=carried,
+                kind="pdf",
+            )
+        run.stage("site")
+        (given,) = run.site_alerts
+        assert given.run == "run-1"
+        assert list(given.alerts) == run.driver.rundir.alerts()
+        assert [(alert["subject"], alert["status"]) for alert in given.alerts][
+            -2:
+        ] == [("0123456789ab", "new"), ("0123456789ab", "carried")]
+        assert "aaaaaaaaaaaa" not in {
+            alert["subject"] for alert in given.alerts
+        }
+
     def test_the_site_records_its_disagreement_counts(self, run, monkeypatch):
         """The site's record keeps the disagreements its build counted on
         the written graph, as counts alone (#575), and the run report
         reads them from it."""
         from yizkr.pipeline import report
 
-        def site(config, out):
+        def site(config, out, alerts):
             run.sites.append(out)
             return {
                 "people": 2,
@@ -867,7 +903,7 @@ class TestTheSite:
             "derived_by_source": {},
         }
 
-        def site(config, out):
+        def site(config, out, alerts):
             run.sites.append(out)
             return {"people": 2, "artifacts": 3, "privacy": privacy}
 

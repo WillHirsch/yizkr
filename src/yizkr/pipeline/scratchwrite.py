@@ -159,10 +159,14 @@ the stage's directory of the run, once the query service shows the run
 items of the run whose writes the instance holds and the newest revision
 the write or the place stage left. Every page's header
 says the instance holds a development-stage scratch run, and names it.
-Its record keeps the different-source disagreements the site's
-inconsistencies page lists, as counts alone: their total and their
-count by property (its manifest key), since the run directory is the
-only place they outlast the next reset.
+Its queue pages list the graph's review queues, and its anomaly page
+this run's own anomaly alerts, every invocation's, rechecks included,
+each finding counted once as the run report counts it. The page names
+the run, which is not the one the header names when the run kept an
+earlier run's writes. Its record keeps the different-source
+disagreements the site's inconsistencies page lists, as counts alone:
+their total and their count by property (its manifest key), since the
+run directory is the only place they outlast the next reset.
 
 Each stage keeps what it did in its directory of the run (RECORD); the
 run report reads the write's, the place stage's and the site's.
@@ -210,7 +214,7 @@ from yizkr.core.instance import (
     write_state_dir,
 )
 from yizkr.pipeline import anomalies
-from yizkr.pipeline.rundir import PROGRESS
+from yizkr.pipeline.rundir import PROGRESS, RunDir
 from yizkr.pipeline.stages import (
     canonical_json,
     sha256_text,
@@ -660,10 +664,37 @@ def _forget_client(context: Any) -> None:
     context.driver._client = None
 
 
-def build_site(config: Any, out: Path) -> dict:
+def build_site(config: Any, out: Path, alerts: Any) -> dict:
+    """The site (yizkr.staticsite.publish_site), built afresh into `out`,
+    its anomaly page showing `alerts` (run_alerts)."""
     from yizkr.staticsite import publish_site
 
-    return publish_site(config, out, clean=True)
+    return publish_site(config, out, clean=True, alerts=alerts)
+
+
+def run_alerts(run: RunDir) -> Any:
+    """The run's anomaly alerts, for the site's anomaly page
+    (yizkr.staticsite.RunAlerts): its id, and every alert its run
+    directory holds, every invocation's."""
+    from yizkr.staticsite import RunAlerts
+
+    return RunAlerts(
+        run=run.manifest().get("run_id") or run.path.name,
+        alerts=tuple(run.alerts()),
+    )
+
+
+def named_run_alerts(runs: Path, name: str | None) -> Any:
+    """The alerts (run_alerts) of the run `name` names, found as the
+    scratch commands find one (yizkr.pipeline.scratch.resolve_run): a run
+    directory, the id of a run in `runs`, or `latest`. None when `name` is
+    None, for a site whose anomaly page says no run was named; a run it
+    cannot find is refused (ScratchRefused), never replaced by another."""
+    if name is None:
+        return None
+    from yizkr.pipeline.scratch import resolve_run
+
+    return run_alerts(RunDir(resolve_run(runs, name)))
 
 
 def query_service_probe(config: Any) -> Callable[[], tuple[list[str], int]]:
@@ -1218,7 +1249,8 @@ def run_site(context: Any) -> list[str]:
     run wrote or the one whose writes it kept: until it shows that run,
     and, after this run's write, an entity of the newest revision the
     write or the place stage left or a later one, for at most SITE_WAIT
-    seconds."""
+    seconds. The site's anomaly page shows this run's own alerts
+    (run_alerts), whichever run's writes the instance holds."""
     expected = _reset_record(context).get("run_id")
     written = read_record(context.directory.parent / WRITE)
     placed = read_record(context.directory.parent / PLACES)
@@ -1234,7 +1266,7 @@ def run_site(context: Any) -> list[str]:
         )
     progress(context, SITE, BUILDING)
     out = context.directory / "site"
-    summary = build_site(config, out)
+    summary = build_site(config, out, run_alerts(context.run))
     record = {"run_id": expected, "out": str(out), "built_at": _now()}
     total = summary.get("inconsistencies")
     by_property = summary.get("inconsistencies_by_property")

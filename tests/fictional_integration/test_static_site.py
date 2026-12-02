@@ -70,7 +70,11 @@ file, which the site links to. It holds:
   register, which states each of its statements, with its principal's
   statement in the hypothetical register too, which dates the event only
   by a misreading that a curator deprecated;
-* and two Eugen Löbigs, father and son, under one label.
+* two Eugen Löbigs, father and son, under one label;
+* and the family's hat shop, held unclassified under a type hint of the
+  fixture's own, each a machine reading of the hypothetical register
+  alone, which the queue pages list (docs/ARCHITECTURE.md, "Queries and
+  private exploration").
 
 The site and the check read the whole stack. These cases run on the
 `queries` group's stack after the case that asserts over that stack
@@ -1261,6 +1265,29 @@ def write_provenance(f: Fixture) -> None:
         statement.references.add(record)
 
 
+# -- the review queues ------------------------------------------------------
+#
+# The family's hat shop, which the hypothetical register holds unclassified
+# under a type hint of the fixture's own, each a machine reading of the
+# register alone, at normal rank, and the only statement of its subject and
+# property: the under-witnessed queue lists both under the register's run
+# item, whatever its rules of rank and of a value stated twice, and the
+# unclassified entities list the hint with the shop as its example.
+
+SHOP_HINT = named("hat shop")
+
+
+def write_queues(f: Fixture) -> None:
+    f.entity(
+        "hat shop",
+        label_of("zum-blauen-hut"),
+        "review-queues",
+        "unclassified_entity",
+        "hypothetical",
+    )
+    f.reading("hat shop", "type_hint", string(SHOP_HINT), "hypothetical")
+
+
 def prefer_official_name(f: Fixture) -> None:
     """A curator's preference for Gustav's official name, given once the
     reading is written, as a curator changes a statement's rank."""
@@ -1365,6 +1392,7 @@ def write_fixture(client) -> Fixture:
     write_person_evidence(f)
     write_homonyms(f)
     write_provenance(f)
+    write_queues(f)
     f.write()
     prefer_official_name(f)
     merge_duplicate(f)
@@ -2239,3 +2267,56 @@ def test_a_person_page_shows_each_values_sources_runs_and_rank(site):
             frame
         )
         assert 'class="scratch"' not in text
+
+
+def test_the_queue_pages_list_the_fixtures_entries(site):
+    # the under-witnessed queue lists the shop's two readings under the
+    # register's run item alone, headed as a person page describes it
+    # from what the run items' query reads of it (here only its `instance
+    # of`), and each stated in the register; the shop has no page of its
+    # own, so it links to the wiki
+    wiki = site.graph.client.config.wikibase_url
+    shop = site.graph.qids["hat shop"]
+    linked = (
+        f'<a href="{wiki}/wiki/Special:EntityPage/{shop}">'
+        f"{html.escape(site.label('hat shop'))}</a>"
+    )
+    parts = re.split(r"<h2>(.*?)</h2>", site.read("under-witnessed.html"))
+    listing = {
+        heading: [cells for cells in table(markup) if cells[0] == linked]
+        for heading, markup in zip(parts[1::2], parts[2::2], strict=True)
+    }
+    ((heading, rows),) = [
+        (heading, rows) for heading, rows in listing.items() if rows
+    ]
+    run = site.graph.qids["run of hypothetical"]
+    assert visible(heading) == run_of(site, "hypothetical")
+    assert f'<a href="{wiki}/wiki/Item:{run}">{run}</a>' in heading
+    register = site.cited("hypothetical", root="")
+    assert sorted(
+        (cells[1], visible(cells[2]), cells[3]) for cells in rows
+    ) == [
+        (
+            MANIFEST.properties["instance_of"].label,
+            MANIFEST.items["unclassified_entity"].label,
+            register,
+        ),
+        (MANIFEST.properties["type_hint"].label, SHOP_HINT, register),
+    ]
+
+    # the unclassified entities list the fixture's own hint once, with
+    # its one entity and one artifact, and the shop as its example
+    (hinted,) = [
+        cells
+        for cells in table(site.read("unclassified.html"))
+        if cells[0] == html.escape(SHOP_HINT)
+    ]
+    assert hinted[1:] == ["1", "1", linked]
+
+    # the build's summary counts the fixture's entries only as a floor of
+    # the whole stack's, and no run was named for the anomaly page
+    queues = site.summary["queues"]
+    assert queues["under_witnessed"] >= len(rows) == 2
+    assert queues["unclassified"] >= 1
+    assert site.summary["anomaly_findings"] is None
+    assert "No run was named" in site.read("anomalies.html")
