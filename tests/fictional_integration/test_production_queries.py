@@ -1615,7 +1615,7 @@ def statement_iri(client, guid: str) -> str:
     return f"{concept}/entity/statement/{guid.replace('$', '-', 1)}"
 
 
-def test_the_review_queues_list_what_needs_a_reviewer(fictional_client, graph):
+def review_queue_checks(fictional_client, graph):
     client = fictional_client
     properties, items = client.vocabulary()
 
@@ -1830,6 +1830,198 @@ def test_the_review_queues_list_what_needs_a_reviewer(fictional_client, graph):
     assert counts == sorted(counts, reverse=True)
     hints = [cell(row, "typeHint") for row in found]
     assert hints.index(HAT_SHOP) < hints.index("airship")
+
+
+# TEMPORARY teeth check for the review-queue case: each targeted mutant
+# of the under-witnessed query, and main's query as a negative control,
+# must fail the case's checks; the next commit removes this harness.
+MAIN_QUERY = """\
+# Under-witnessed machine statements — the reappraisal QUEUE (ADR-0023), the
+# structural COMPLEMENT of the disagreement report. This is NOT a defect
+# report and NOT a contentiousness ranking: it lists machine-written
+# statements that entered with LOW SCRUTINY — a single stated-in source and
+# no curator statement beside them on the same subject+property — so a
+# reviewer can re-appraise them. It measures UNDER-WITNESSING, which can
+# invert true contentiousness (a crisp single-source read looks high-priority;
+# a corroborated coin-flip looks low), and it cannot see predicate-axis doubt.
+# Coexistence is a healthy resting state (ADR-0002): a well-witnessed or
+# curator-touched value is deliberately absent. Bulk-accepted writes are the
+# sharpest subset; that disposition lives in the reviewed CSV and MediaWiki
+# history (ADR-0023), not the graph. One row per statement: two same-value
+# statements that differ by a qualifier are two assertions (ADR-0002). A time
+# value carries its stated precision (display must never pad or narrow).
+# Scope it by adding a VALUES filter, e.g.
+# `VALUES ?prop { wd:{P:birth_name} wd:{P:married_name} }` for the name case.
+SELECT DISTINCT ?statement ?subject ?subjectLabel ?propertyLabel
+       ?value ?valueLabel ?precision ?source
+WHERE {
+  ?prop wikibase:claim ?p ;
+        wikibase:statementProperty ?ps ;
+        rdfs:label ?propertyLabel .
+  FILTER(LANG(?propertyLabel) = "en")
+  ?subject ?p ?statement .
+  ?statement ?ps ?value .
+  # machine-written: this statement is derived from an extraction run
+  ?statement prov:wasDerivedFrom/pr:{P:inferred_from_extraction_run} ?run .
+  # under-corroborated: exactly one distinct stated-in source (no agreeing
+  # second source has been added, cf. writer's additional-source path)
+  ?statement prov:wasDerivedFrom/pr:{P:stated_in} ?source .
+  FILTER NOT EXISTS {
+    ?statement prov:wasDerivedFrom/pr:{P:stated_in} ?source2 .
+    FILTER(?source2 != ?source)
+  }
+  # no curator sibling: a human write carries NO extraction-run reference
+  # (ADR-0003), so a curator statement on the same subject+property would
+  # count as a witness — its absence is what makes this one under-witnessed
+  FILTER NOT EXISTS {
+    ?subject ?p ?curatorSt .
+    FILTER(?curatorSt != ?statement)
+    FILTER NOT EXISTS {
+      ?curatorSt prov:wasDerivedFrom/pr:{P:inferred_from_extraction_run}
+        ?anyRun .
+    }
+  }
+  # stated precision for time values (a bare year is not 1 January)
+  OPTIONAL {
+    ?prop wikibase:statementValue ?psv .
+    ?statement ?psv ?valueNode .
+    ?valueNode wikibase:timePrecision ?precision .
+  }
+  OPTIONAL { ?subject rdfs:label ?subjectLabel .
+             FILTER(LANG(?subjectLabel) = "en") }
+  OPTIONAL { ?value rdfs:label ?valueLabel . FILTER(LANG(?valueLabel) = "en") }
+}
+ORDER BY ?subjectLabel ?propertyLabel ?statement
+"""
+
+TEETH = {
+    "rank: no rank clause": (
+        ("  ?statement wikibase:rank wikibase:NormalRank .\n", ""),
+    ),
+    "value: any curator statement on the property": (
+        ("    ?curatorSt ?ps ?value .\n", ""),
+    ),
+    "precision: not compared": (
+        (
+            "FILTER(?curatorPrecision != ?ownPrecision)",
+            "FILTER(1 = 2)",
+        ),
+    ),
+    "precision: a time never matches": (
+        (
+            "FILTER(?curatorPrecision != ?ownPrecision)",
+            "FILTER(1 = 1)",
+        ),
+    ),
+    "artifact: cited targets counted": (
+        (
+            "BIND(COALESCE(?whole, ?cited) AS ?source)",
+            "BIND(?cited AS ?source)",
+        ),
+        (
+            "COALESCE(?otherWhole, ?otherCited) != ?source",
+            "?otherCited != ?source",
+        ),
+    ),
+    "artifact: the cited target projected": (
+        (
+            "BIND(COALESCE(?whole, ?cited) AS ?source)",
+            "BIND(COALESCE(?whole, ?cited) AS ?artifact)",
+        ),
+        (
+            "COALESCE(?otherWhole, ?otherCited) != ?source",
+            "COALESCE(?otherWhole, ?otherCited) != ?artifact",
+        ),
+        ("?precision ?source\n", "?precision (?cited AS ?source)\n"),
+    ),
+}
+
+
+def test_the_review_queues_list_what_needs_a_reviewer(fictional_client, graph):
+    import traceback
+    import warnings
+
+    global load_templates
+    real = load_templates
+    template = real()["under-witnessed-statements"]
+    properties, _ = fictional_client.vocabulary()
+    subject = statements_of(fictional_client, graph, "queue subject")
+
+    def described(iri: str) -> str:
+        for prop, held in subject.items():
+            for statement in held:
+                if statement_iri(fictional_client, statement["id"]) != iri:
+                    continue
+                snak = statement["mainsnak"]["datavalue"]["value"]
+                if isinstance(snak, dict) and "time" in snak:
+                    shown = f"{snak['time']}/{snak['precision']}"
+                elif isinstance(snak, dict) and "text" in snak:
+                    shown = snak["text"]
+                elif isinstance(snak, dict) and "id" in snak:
+                    shown = graph.key_of(snak["id"])
+                else:
+                    shown = repr(snak)
+                curator = not any(
+                    properties["inferred_from_extraction_run"]
+                    in block["snaks"]
+                    for block in statement.get("references", ())
+                )
+                return (
+                    f"{prop}={shown} ({'curator' if curator else 'machine'}, "
+                    f"{statement['rank']})"
+                )
+        return iri
+
+    def rows_under(text: str) -> list[str]:
+        wanted = graph.iri("queue subject")
+        return sorted(
+            f"{described(row['statement']['value'])} -> "
+            f"{graph.key_of(row['source']['value'])}"
+            for row in select(fictional_client, text)
+            if row["subject"]["value"] == wanted
+        )
+
+    expected = rows_under(template)
+    variants = {"main's query (negative control)": MAIN_QUERY}
+    for name, edits in TEETH.items():
+        mutated = template
+        for old, new in edits:
+            assert mutated.count(old) == 1, (name, old)
+            mutated = mutated.replace(old, new)
+        variants[f"mutant {name}"] = mutated
+    outcomes = {}
+    for name, mutated in variants.items():
+
+        def load_templates(mutated=mutated):
+            return {**real(), "under-witnessed-statements": mutated}
+
+        try:
+            review_queue_checks(fictional_client, graph)
+        except AssertionError as error:
+            frame = traceback.extract_tb(error.__traceback__)[-1]
+            got = rows_under(mutated)
+            outcomes[name] = {
+                "killed at": f"line {frame.lineno}: {frame.line}",
+                "rows it adds": sorted(set(got) - set(expected)),
+                "rows it drops": sorted(set(expected) - set(got)),
+                "duplicate rows": len(got) - len(set(got)),
+            }
+        else:
+            outcomes[name] = "SURVIVED"
+        finally:
+            load_templates = real
+    report = "\n".join(
+        f"{name}: {outcome}" for name, outcome in outcomes.items()
+    )
+    warnings.warn(
+        "teeth of the review-queue case\nexpected rows:\n  "
+        + "\n  ".join(expected)
+        + "\n"
+        + report,
+        stacklevel=2,
+    )
+    assert "SURVIVED" not in outcomes.values(), report
+    review_queue_checks(fictional_client, graph)
 
 
 class NoCall:
