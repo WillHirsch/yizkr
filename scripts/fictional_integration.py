@@ -245,6 +245,15 @@ REQUIRED_CASES = (
         "test_cluster_proposals",
         "test_cluster_choices_reach_review_application_and_graph_origins",
     ),
+    # Its reviewed creations need cohort coverage of every item on its
+    # stack, which the `identity` and `queries` stacks lack, so it joins
+    # this stack after the case above, which runs first, and before the
+    # media-upload cases.
+    Case(
+        "clusters",
+        "test_place_containment_claims",
+        "test_a_reviewed_containment_claim_is_applied_once_and_read_back",
+    ),
     Case(
         "clusters",
         "test_media_uploads",

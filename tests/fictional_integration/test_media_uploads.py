@@ -30,7 +30,7 @@ items.
 
 Each case registers again through a fresh client that counts the uploads
 asked of it: the repeat uploads nothing and changes no entity's revision.
-The cases share their stack with another required case, so their bytes,
+The cases share their stack with other required cases, so their bytes,
 titles and file names are this module's own, and the last, which leaves
 items with no hash behind, runs last on its stack
 (scripts/fictional_integration.py). The media and their names are fictional
