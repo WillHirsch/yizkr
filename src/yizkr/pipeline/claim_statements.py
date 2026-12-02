@@ -28,17 +28,21 @@ excerpt of that statement. The map-bound writer adds them to a statement
 in that order (ReferenceBlocks.references); the assignment writer keeps
 each apart in its support payload (yizkr.core.exact_support).
 
-Admission is what refuses a claim whole before anything of it is
-written, each refusal counted under its reason (REFUSAL_REASONS) with a
-warning that names the claim by its claim id and property and says why,
-quoting none of its text: a date the project does not support
-(unsupported_dates), which refuses the whole batch; a retired or
-reference property, the rules of deaths and births on the person, the
-subject rules, and a text the instance cannot hold as it is
-(pre_plan_refusals, with subject_refusal and unnamed_entities); and an
-item value that is its subject's item (self_references). The writer's
-module docstring (yizkr.pipeline.writer) gives what a write does with a
-refused claim.
+Admission refuses before anything is written. A date the project does
+not support, a claim's value or a qualifier's (unsupported_dates),
+refuses the whole batch, naming each claim that holds one by its claim
+id and property. Otherwise a claim is refused whole, under one of
+REFUSAL_REASONS, with a warning that names it by its claim id and
+property and says why, quoting none of its text: a retired or reference
+property, the rules of deaths and births on the person, the subject
+rules, and a text the instance cannot hold as it is (pre_plan_refusals,
+with subject_refusal and unnamed_entities); and an item value that is
+its subject's item (self_references). The map-bound writer counts each
+claim it refuses under its reason, a claim naming an entity its side
+rule blocks (`side_rule`) among them; the assignment writer refuses the
+claim it is applying instead (yizkr.pipeline.assignment_writes). The
+writer's module docstring (yizkr.pipeline.writer) gives what a write
+does with a refused claim.
 """
 
 from __future__ import annotations
