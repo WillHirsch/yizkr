@@ -1,10 +1,10 @@
 """Serialize a reviewed claim as the exact graph support it would assert.
 
-`prepare_support` builds a `SupportPayload` through the batch writer's
-serializers, without graph access or entity side effects. The payload is
-inspected and applied by `yizkr.core.exact_support`, under the caller's
-durable application intent. `resolve_artifacts` resolves current source
-hashes to their items.
+`prepare_support` builds a `SupportPayload` through the claim serializer
+(`yizkr.pipeline.claim_statements`), without graph access or entity side
+effects. The payload is inspected and applied by `yizkr.core.exact_support`,
+under the caller's durable application intent. `resolve_artifacts` resolves
+current source hashes to their items.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from yizkr.core.exact_support import (
     SupportPayload,
     SupportRefused,
 )
-from yizkr.pipeline.writer import BatchWriter, WriteResult
+from yizkr.pipeline.claim_statements import ClaimSerializer
 
 
 def resolve_artifacts(client, sha1s: Iterable[str]) -> dict[str, str]:
@@ -41,7 +41,7 @@ def _qid(value: str) -> str:
 
 
 def prepare_support(
-    writer: BatchWriter,
+    serializer: ClaimSerializer,
     claim: Claim,
     *,
     local_qids: Mapping[str, str],
@@ -65,7 +65,7 @@ def prepare_support(
             if isinstance(ref, QidRef):
                 return _qid(ref.qid)
             if isinstance(ref, VocabRef):
-                return _qid(writer.items[ref.key])
+                return _qid(serializer.items[ref.key])
         except KeyError as exc:
             raise SupportRefused(
                 "support contains an unresolved reference"
@@ -76,36 +76,18 @@ def prepare_support(
     artifact = resolve(claim.source.artifact)
     if run_qid is not None:
         _qid(run_qid)
-    result = WriteResult(run_qid=run_qid or "")
-    statement = writer._to_wbi_claim(
-        claim.property, claim.value, result, None, resolve=resolve
-    )
-    for qualifier in claim.qualifiers:
-        statement.qualifiers.add(
-            writer._to_wbi_claim(
-                qualifier.property,
-                qualifier.value,
-                result,
-                None,
-                resolve=resolve,
-            )
-        )
-    references = writer._references(
+    statement = serializer.statement(claim, resolve)
+    blocks = serializer.references(
         artifact,
         None if claim.curated else run_qid,
         claim=claim,
         note=claim.note,
     )
-    blocks = list(references.references)
-    primary = blocks.pop(0).get_json()
-    process = (
-        blocks.pop(0).get_json()
-        if run_qid is not None and not claim.curated
-        else None
-    )
+    primary = blocks.source.get_json()
+    process = blocks.process.get_json() if blocks.process is not None else None
     circumstance = (
-        blocks.pop(0).get_json()
-        if claim.circumstance_source is not None
+        blocks.circumstance.get_json()
+        if blocks.circumstance is not None
         else None
     )
     raw = statement.get_json()
@@ -126,12 +108,16 @@ def prepare_support(
         if block
         for pid in block["snaks"]
     }
-    keys.update(key for key, pid in writer.properties.items() if pid in used)
+    keys.update(
+        key for key, pid in serializer.properties.items() if pid in used
+    )
     return SupportPayload(
         qid=subject,
         statement=serialized,
         primary=primary,
         circumstance=circumstance,
         process=process,
-        properties={key: writer.properties.get(key) for key in sorted(keys)},
+        properties={
+            key: serializer.properties.get(key) for key in sorted(keys)
+        },
     )

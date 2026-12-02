@@ -22,7 +22,7 @@ from yizkr.core.exact_support import (
     inspect_support,
 )
 from yizkr.pipeline.assigned_support import prepare_support, resolve_artifacts
-from yizkr.pipeline.writer import BatchWriter
+from yizkr.pipeline.claim_statements import ClaimSerializer
 
 
 class Wiki(ProvenanceWiki):
@@ -48,7 +48,7 @@ def case():
     alternate_process = item(wiki, "Fictional repeated extraction")
     return SimpleNamespace(
         wiki=wiki,
-        writer=BatchWriter(wiki),
+        serializer=ClaimSerializer(*wiki.vocabulary()),
         subject=subject,
         source=source,
         process=process,
@@ -66,7 +66,7 @@ def claim(**updates):
 
 def payload(case, assertion=None, *, run=None):
     return prepare_support(
-        case.writer,
+        case.serializer,
         assertion or claim(),
         local_qids=case.local_qids,
         artifact_qids=case.artifact_qids,
@@ -103,7 +103,6 @@ def test_preparation_resolves_roles_without_materialization(case, monkeypatch):
         pytest.fail("preparation performed graph lookup or entity mutation")
 
     monkeypatch.setattr(case.wiki.wbi.item, "get", forbidden)
-    monkeypatch.setattr(case.writer, "_materialize_local", forbidden)
     before = case.wiki.wbi.item.writes
     requested = payload(case)
     assert requested.qid == case.subject
@@ -130,7 +129,7 @@ def test_unresolved_local_reference_refuses_without_graph_effects(case):
     before = case.wiki.wbi.item.writes
     with pytest.raises(SupportRefused, match="unresolved"):
         prepare_support(
-            case.writer,
+            case.serializer,
             claim(),
             local_qids={"person-1": case.subject},
             artifact_qids=case.artifact_qids,

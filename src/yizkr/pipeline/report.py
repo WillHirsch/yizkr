@@ -164,6 +164,7 @@ from yizkr.pipeline.claim_review import (
     ClaimRefused,
     locate_support,
 )
+from yizkr.pipeline.claim_statements import REFUSAL_REASONS
 from yizkr.pipeline.clustering import WEDDING_KINDS
 from yizkr.pipeline.critique import AXES, CATEGORIES, Finding
 from yizkr.pipeline.critique import entry as critique_entry
@@ -224,7 +225,6 @@ from yizkr.pipeline.stage_planning import (
 )
 from yizkr.pipeline.stages import read_jsonl
 from yizkr.pipeline.transcribe import Transcription
-from yizkr.pipeline.writer import REFUSAL_REASONS
 from yizkr.staticsite import RELEASE_CAUSES, UNSTATED_KIND
 
 # the version of report.json's layout
