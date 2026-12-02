@@ -5,10 +5,12 @@ No archive configuration or existing deployment is loaded. Only allowlisted
 repository files enter the image; runtime containers have an internal network,
 no published ports and project-specific volumes. Each group of required cases
 runs on its own fresh stack, and every run tears down its own stacks, including
-on failure. `down` recovers resources after a hard kill; `list` prints the
-declared groups and cases. With `--measure`, `run` and `down` take the opt-in
-measurement cases instead of the required ones, and `run` writes the report
-each records.
+on failure or a first SIGINT or SIGTERM. With `--hand-off`, as CI runs it, a
+signal instead reaps the run's CLIs and leaves the stacks to `down`. `down`
+recovers resources after a hand-off or a hard kill, and with `--wait-for-lock`
+waits for a running invocation to exit; `list` prints the declared groups and
+cases. With `--measure`, `run` and `down` take the opt-in measurement cases
+instead of the required ones, and `run` writes the report each records.
 """
 
 from __future__ import annotations
@@ -601,21 +603,89 @@ def verify_results(path: Path, required=None) -> dict:
     }
 
 
+# How often a wait for the lane's lock tries it again.
+LOCK_RETRY_SECONDS = 0.2
+
+
 @contextmanager
-def locked(state: Path):
+def locked(state: Path, wait: float = 0):
+    """Hold the lane's lock. While another invocation holds it, wait up to
+    `wait` seconds for that one to exit, then refuse; the lock is never
+    taken from a live holder."""
     state.mkdir(parents=True, exist_ok=True)
     with (state / "lane.lock").open("a+") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise LaneError(
-                "this checkout's fictional lane is already running"
-            ) from exc
+        deadline = time.monotonic() + wait
+        waiting = False
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError as exc:
+                if not wait:
+                    raise LaneError(
+                        "this checkout's fictional lane is already running"
+                    ) from exc
+                if time.monotonic() >= deadline:
+                    raise LaneError(
+                        "this checkout's fictional lane was still running "
+                        f"after {wait:g} s and nothing was removed; once "
+                        "that invocation exits, run make integration-down "
+                        "with the same state again"
+                    ) from exc
+            if not waiting:
+                waiting = True
+                print(
+                    f"Waiting up to {wait:g} s for the running invocation "
+                    "of this lane to exit",
+                    flush=True,
+                )
+            time.sleep(LOCK_RETRY_SECONDS)
         yield
 
 
-def stopped(signum, frame):
-    raise KeyboardInterrupt(f"received signal {signum}")
+# The signals that stop an invocation.
+SIGNALS = (signal.SIGINT, signal.SIGTERM)
+
+
+class Stopped(KeyboardInterrupt):
+    """SIGINT or SIGTERM stopped the invocation."""
+
+
+class Signals:
+    """Turn the first SIGINT or SIGTERM into Stopped and ignore the rest.
+
+    Raising interrupts whatever the launcher waits for, a CLI included,
+    which run() then reaps. Both signals are ignored from then on, so a
+    repeated one cannot cut short the cleanup the first one starts. A
+    SIGINT ignored when the invocation started, as a non-interactive
+    shell's background job has it, stays ignored.
+    """
+
+    def __init__(self):
+        self.received = None
+        self.previous = {}
+
+    def __enter__(self):
+        self.previous = {sig: signal.getsignal(sig) for sig in SIGNALS}
+        signal.signal(signal.SIGTERM, self.stop)
+        if self.previous[signal.SIGINT] != signal.SIG_IGN:
+            signal.signal(signal.SIGINT, self.stop)
+        return self
+
+    def __exit__(self, *exc_info):
+        for sig, handler in self.previous.items():
+            if handler is not None:
+                signal.signal(sig, handler)
+
+    def stop(self, signum, frame):
+        self.ignore()
+        self.received = signal.Signals(signum).name
+        raise Stopped(f"received {self.received}")
+
+    @staticmethod
+    def ignore():
+        for sig in SIGNALS:
+            signal.signal(sig, signal.SIG_IGN)
 
 
 def remaining_resources(docker, env, project: str) -> dict[str, int]:
@@ -810,14 +880,17 @@ def finished_checks(groups: list[Group], docker, env) -> list[Group]:
     return finished
 
 
-def run_groups(groups: list[Group], stacks: int, docker, env) -> None:
+def run_groups(
+    groups: list[Group], stacks: int, docker, env, record=None
+) -> None:
     """Run each group on its own fresh stack, at most `stacks` at once.
 
     Groups start in declaration order. A waiting group starts only after a
     finished group's stack is removed, so no more than `stacks` stacks exist
     at a time. The running groups are checked again before every start, so
     a failure that has happened, even during another group's start or
-    teardown, stops the lane before another group starts.
+    teardown, stops the lane before another group starts. A signal raises
+    wherever the loop waits, so no waiting group starts after it either.
     """
     if stacks < 1:
         raise LaneError("the lane needs at least one stack at a time")
@@ -826,7 +899,7 @@ def run_groups(groups: list[Group], stacks: int, docker, env) -> None:
         finished = finished_checks(running, docker, env)
         for group in finished:
             running.remove(group)
-            cleanup_groups([group], docker, env)
+            cleanup_groups([group], docker, env, record=record)
             if group.evidence["teardown"] != "passed":
                 raise LaneError("teardown failed; run make integration-down")
         if finished:
@@ -841,8 +914,12 @@ def run_groups(groups: list[Group], stacks: int, docker, env) -> None:
 
 
 def cleanup_groups(
-    groups: list[Group], docker, env, *, diagnostics=True
+    groups: list[Group], docker, env, *, diagnostics=True, record=None
 ) -> None:
+    """Reap each group's CLI, then remove its stack and count what remains
+    of its project. `record` is given each lengthy step before it starts,
+    and None once the last has finished."""
+    progress = record or (lambda step: None)
     pending = [group for group in groups if not group.cleaned]
     for group in pending:
         for key in ("cleanup_error", "process_cleanup_error"):
@@ -856,6 +933,7 @@ def cleanup_groups(
         try:
             live = process.poll() is None
             if live:
+                progress(f"stopping the checks of {group.name}")
                 with suppress(ProcessLookupError):
                     os.killpg(process.pid, signal.SIGTERM)
                 # Terminating the CLI alone leaves its container alive.
@@ -896,6 +974,7 @@ def cleanup_groups(
             except (OSError, subprocess.SubprocessError) as reap_error:
                 group.evidence["process_cleanup_error"] += f"; {reap_error}"
     for group in pending:
+        progress(f"removing the stack of {group.name}")
         teardown_started = time.monotonic()
         if diagnostics and group.cases:
             try:
@@ -904,13 +983,24 @@ def cleanup_groups(
                     and not (group.state / "results.xml").exists()
                 ):
                     copy_results(group, docker, env, check=False)
-                output = run(
-                    [*group.compose, "logs", "--no-color", "--tail", "200"],
-                    env=env,
-                    capture=True,
-                    timeout=30,
-                ).stdout
-                (group.state / "services.log").write_text(output)
+                # A log already captured stays: recovery after the run's
+                # own teardown finds no services and would empty it.
+                log = group.state / "services.log"
+                if not log.exists():
+                    log.write_text(
+                        run(
+                            [
+                                *group.compose,
+                                "logs",
+                                "--no-color",
+                                "--tail",
+                                "200",
+                            ],
+                            env=env,
+                            capture=True,
+                            timeout=30,
+                        ).stdout
+                    )
             except (OSError, subprocess.SubprocessError) as exc:
                 group.evidence["diagnostics_error"] = str(exc)
         try:
@@ -955,6 +1045,7 @@ def cleanup_groups(
             )
             group.evidence["elapsed_seconds"] = round(now - group.started, 3)
         group.cleaned = True
+    progress(None)
 
 
 def write_evidence(path: Path, evidence: dict) -> None:
@@ -1029,10 +1120,18 @@ def execute(
     cases=REQUIRED_CASES,
     recover=(),
     invocation: str = "make test-integration",
+    hand_off: bool = False,
+    wait: float = 0,
 ) -> None:
     """Run or recover the groups of `cases`. The groups of `recover` that
     `cases` lacks are torn down too, before a run and by `down`, but are
-    neither run nor reported. `invocation` names the run in its evidence."""
+    neither run nor reported. `invocation` names the run in its evidence.
+
+    A run removes its stacks after success, failure or a first SIGINT or
+    SIGTERM. With `hand_off`, a signal instead reaps the run's CLIs and
+    leaves the stacks to `down`. While another invocation holds the lane's
+    lock, this one waits up to `wait` seconds for it to exit, which main()
+    allows `down` alone."""
     check_declaration(cases)
     if stacks < 1:
         raise LaneError("the lane needs at least one stack at a time")
@@ -1056,7 +1155,8 @@ def execute(
         ]
 
     with (
-        locked(state),
+        Signals() as signals,
+        locked(state, wait),
         tempfile.TemporaryDirectory(prefix=f"{project}-") as tmp,
     ):
         active = [
@@ -1113,6 +1213,28 @@ def execute(
                     evidence.update(old)
             except (OSError, ValueError):
                 pass
+
+        def record(step: str | None) -> None:
+            """Write the evidence as it stands, with the cleanup step about
+            to start, or none; best effort, never in teardown's way."""
+            if step is None:
+                evidence.pop("progress", None)
+            else:
+                evidence["progress"] = step
+            with suppress(OSError):
+                for group in active:
+                    write_evidence(
+                        group.state / "evidence.json", group.evidence
+                    )
+                write_evidence(state / "evidence.json", evidence)
+
+        def note(failure) -> None:
+            if failure is not None:
+                evidence["status"] = "failed"
+                evidence["error"] = str(failure)
+            if signals.received:
+                evidence["signal"] = signals.received
+
         failure = None
         try:
             if command == "run":
@@ -1162,7 +1284,9 @@ def execute(
                     key: host[key]
                     for key in ("ServerVersion", "NCPU", "MemTotal")
                 }
-                cleanup_groups(groups, docker, env, diagnostics=False)
+                cleanup_groups(
+                    groups, docker, env, diagnostics=False, record=record
+                )
                 if any(
                     group.evidence["teardown"] != "passed" for group in groups
                 ):
@@ -1207,7 +1331,7 @@ def execute(
                 evidence["setup_seconds"] = round(
                     time.monotonic() - started, 3
                 )
-                run_groups(active, stacks, docker, env)
+                run_groups(active, stacks, docker, env, record)
                 evidence["checks"] = combine_results(
                     [group.state / "results.xml" for group in active],
                     state / "results.xml",
@@ -1216,17 +1340,47 @@ def execute(
                 evidence["status"] = "passed"
         except BaseException as exc:
             failure = exc
-            evidence["status"] = "failed"
-            evidence["error"] = str(exc)
         finally:
-            # Once cancellation reaches cleanup, finish every project even
-            # if another signal or diagnostic/teardown failure arrives.
-            previous = {
-                sig: signal.signal(sig, signal.SIG_IGN)
-                for sig in (signal.SIGINT, signal.SIGTERM)
-            }
+            # Unless the run hands off, teardown finishes every project
+            # whatever signal or diagnostic/teardown failure arrives. A first
+            # signal landing just here turns both off itself, and the loop
+            # catches its Stopped.
+            while not hand_off:
+                try:
+                    signals.ignore()
+                    break
+                except Stopped as exc:
+                    failure = failure or exc
             try:
-                cleanup_groups(groups, docker, env)
+                try:
+                    note(failure)
+                    if not (hand_off and signals.received):
+                        cleanup_groups(groups, docker, env, record=record)
+                finally:
+                    signals.ignore()
+            except Stopped as exc:
+                # Only a hand-off run's teardown is open to a signal.
+                failure = failure or exc
+            note(failure)
+            if not all(group.cleaned for group in groups):
+                # A signal stopped a hand-off run: reap every CLI it
+                # started, so that none outlives the lock recovery then
+                # takes, and leave the stacks to recovery.
+                record("stacks left to make integration-down")
+                for group in groups:
+                    process = group.process
+                    # A reaped CLI's process group may be another's now.
+                    if process is None or process.returncode is not None:
+                        continue
+                    try:
+                        kill_process(process)
+                    except (OSError, subprocess.SubprocessError) as exc:
+                        group.evidence["process_cleanup_error"] = str(exc)
+                failure = LaneError(
+                    f"{failure}; make integration-down with the same state "
+                    "removes the stacks"
+                )
+            else:
                 remaining = {}
                 for group in groups:
                     for kind, count in group.evidence[
@@ -1245,33 +1399,29 @@ def execute(
                     )
                 else:
                     (state / "instance.json").unlink(missing_ok=True)
-                if command == "run":
-                    evidence["elapsed_seconds"] = round(
-                        time.monotonic() - started, 3
-                    )
-                # All resource cleanup precedes evidence writes that can fail.
-                for group in active:
-                    try:
-                        write_evidence(
-                            group.state / "evidence.json", group.evidence
-                        )
-                    except OSError as exc:
-                        evidence["status"] = "failed"
-                        evidence["evidence_error"] = str(exc)
-                        failure = failure or exc
-                write_evidence(state / "evidence.json", evidence)
-                print(
-                    "Fictional integration evidence: "
-                    f"{state / 'evidence.json'}",
-                    flush=True,
+            if command == "run":
+                evidence["elapsed_seconds"] = round(
+                    time.monotonic() - started, 3
                 )
-                if command == "run":
-                    report_timings(evidence)
-            finally:
-                for sig, handler in previous.items():
-                    signal.signal(sig, handler)
-        if failure is not None:
-            raise failure
+            # All resource cleanup precedes evidence writes that can fail.
+            for group in active:
+                try:
+                    write_evidence(
+                        group.state / "evidence.json", group.evidence
+                    )
+                except OSError as exc:
+                    evidence["status"] = "failed"
+                    evidence["evidence_error"] = str(exc)
+                    failure = failure or exc
+            write_evidence(state / "evidence.json", evidence)
+            print(
+                f"Fictional integration evidence: {state / 'evidence.json'}",
+                flush=True,
+            )
+            if command == "run":
+                report_timings(evidence)
+    if failure is not None:
+        raise failure
 
 
 def measurement_reports(state: Path, cases=MEASUREMENT_CASES) -> list[Path]:
@@ -1301,6 +1451,13 @@ def stack_limit(value: str) -> int:
     if limit < 1:
         raise argparse.ArgumentTypeError("at least one stack is needed")
     return limit
+
+
+def lock_wait(value: str) -> float:
+    seconds = float(value)
+    if not seconds >= 0:
+        raise argparse.ArgumentTypeError("a wait cannot be negative")
+    return seconds
 
 
 def describe(cases) -> str:
@@ -1340,7 +1497,27 @@ def main() -> int:
         help="run or recover the opt-in measurement cases instead of the "
         "required ones, each group on a fresh stack; CI never passes it",
     )
+    parser.add_argument(
+        "--hand-off",
+        action="store_true",
+        help="run only: on SIGINT or SIGTERM, reap the run's CLIs and leave "
+        "its stacks to down, which a following step runs, as in CI; "
+        "without it a signal ends the run with its own teardown",
+    )
+    parser.add_argument(
+        "--wait-for-lock",
+        type=lock_wait,
+        default=0,
+        metavar="SECONDS",
+        help="down only: wait up to this long for a running invocation on "
+        "the same state to exit before refusing (default: refuse at once); "
+        "a run always refuses at once",
+    )
     args = parser.parse_args()
+    if args.hand_off and args.command != "run":
+        parser.error("--hand-off applies to run only")
+    if args.wait_for_lock and args.command != "down":
+        parser.error("--wait-for-lock applies to down only")
     # Each mode runs and reports its own cases and also tears down the
     # other's stacks, which a killed run on the same state can leave.
     cases, recover = REQUIRED_CASES, MEASUREMENT_CASES
@@ -1358,7 +1535,6 @@ def main() -> int:
             return 1
         print(describe(REQUIRED_CASES), end="", flush=True)
         return 0
-    signal.signal(signal.SIGTERM, stopped)
     try:
         execute(
             args.command,
@@ -1367,6 +1543,8 @@ def main() -> int:
             cases=cases,
             recover=recover,
             invocation=invocation,
+            hand_off=args.hand_off,
+            wait=args.wait_for_lock,
         )
         if args.measure and args.command == "run":
             for path in measurement_reports(args.state.resolve()):
