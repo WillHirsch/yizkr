@@ -71,7 +71,7 @@ def driver_for(tmp_path, folder, monkeypatch):
 
     monkeypatch.setattr(text_stages, "extract", extract)
     docs = driver.documents()
-    driver._corpus_sha1s = {doc.sha1 for doc in docs}
+    driver.excerpts.begin(doc.sha1 for doc in docs)
     driver.rundir.start(
         documents=[
             {

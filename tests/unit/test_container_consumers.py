@@ -95,8 +95,8 @@ def test_inventory_discovers_existing_excerpt(tmp_path, kind):
     container = document(driver, name)
     original = excerpt_of(driver, LETTER_SHA1)
     assert read_inventory(container.dir) is not None
-    driver._excerpts = {}
-    (found,) = driver._excerpts_of(container, ())
+    driver.excerpts.begin(())
+    (found,) = driver.excerpts.of(container)
     assert found.sha1 == original.sha1
     assert found.dir == original.dir
     assert found.source.read_bytes() == original.source.read_bytes()
@@ -141,9 +141,9 @@ def test_new_exclusion_blocks_inventory_excerpt_despite_saved_reading(
     driver = run(tmp_path, corpus, Reader({LETTER_SHA1: EXCERPT}))
     container = document(driver, name)
     assert excerpt_of(driver, LETTER_SHA1).transcription.exists()
-    driver._excerpts = {}
+    driver.excerpts.begin(())
     driver.exclusions = ExclusionList.parse(f"{LETTER_SHA1}\n")
-    assert driver._excerpts_of(container, ()) == []
+    assert driver.excerpts.of(container) == []
 
 
 def test_legacy_unplaced_owner_reuses_reading_without_inventing_a_placement(
@@ -697,7 +697,7 @@ def test_surviving_reading_context_recovers_owner_after_inventory_loss(
     if missing_owner:
         assert sources.sources == {}
         assert any("canonical" in item.reason for item in sources.unresolved)
-        assert again._excerpts == {}
+        assert again.excerpts.found() == {}
     else:
         assert set(sources.sources) == {LETTER_SHA1}
         assert excerpt_of(again, LETTER_SHA1).dir == excerpt.dir

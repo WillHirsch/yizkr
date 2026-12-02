@@ -163,7 +163,7 @@ def test_excerpt_reuse_follows_verified_parent_reading_not_just_image_bytes(
 ):
     driver, parent = driver_for(tmp_path, monkeypatch)
     driver._step_transcribe(parent)
-    (excerpt,) = driver._excerpts_of(parent, ())
+    (excerpt,) = driver.excerpts.of(parent)
     driver._prepare(excerpt)
     first = driver._transcription(excerpt)
     assert EXTRACT in first.text
@@ -178,7 +178,7 @@ def test_excerpt_reuse_follows_verified_parent_reading_not_just_image_bytes(
         tmp_path, monkeypatch, client=ChangedReading()
     )
     resumed._step_transcribe(parent)
-    (excerpt,) = resumed._excerpts_of(parent, ())
+    (excerpt,) = resumed.excerpts.of(parent)
     resumed._prepare(excerpt)
     current = resumed._transcription(excerpt)
     assert excerpt.sha1 == original_owner

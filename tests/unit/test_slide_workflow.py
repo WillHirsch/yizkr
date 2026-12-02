@@ -423,7 +423,10 @@ def test_estimate_and_execution_repair_without_new_model_answers(
     assert doc.critique.read_bytes() == critique
     check = driver()
     (current,) = check.documents()
-    assert check._transcription_failure(current, load(current)) is None
+    assert (
+        check.reading_checks.transcription_failure(current, load(current))
+        is None
+    )
 
 
 def test_changed_selection_is_a_fixed_run_setting(setup):

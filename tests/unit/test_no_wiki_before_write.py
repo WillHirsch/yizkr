@@ -554,7 +554,7 @@ def test_a_pdf_s_excerpt_leaves_the_wiki_alone(
     orchestrator = Booklet(folder, tmp_path / "state", refusals)
     assert orchestrator.run() == 0
     assert refusals.asked == []
-    excerpt = orchestrator._excerpts[LETTER_SHA1]
+    excerpt = orchestrator.excerpts.found()[LETTER_SHA1]
     assert excerpt.kind == EXCERPT
     assert excerpt.state.status == BATCHED, excerpt.state.error
     states = run_state(orchestrator.rundir)
@@ -581,7 +581,7 @@ def test_a_deck_s_excerpt_leaves_the_wiki_alone(tmp_path, refusals):
         orchestrator = Talk(folder, tmp_path / "state", refusals)
         assert orchestrator.run() == 0
         assert refusals.asked == []
-        excerpt = orchestrator._excerpts[LETTER_SHA1]
+        excerpt = orchestrator.excerpts.found()[LETTER_SHA1]
         assert excerpt.kind == EXCERPT
         assert excerpt.state.status == BATCHED, excerpt.state.error
         states = run_state(orchestrator.rundir)
