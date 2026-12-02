@@ -401,7 +401,7 @@ The driver observes control requests between stages; the monitor does not execut
 | `R/alerts.jsonl` | Anomalies and registration flags |
 | `R/control.jsonl` | Pause/resume/abort requests and invocation markers |
 | `D/state.json` | Source identity, document status, errors and stage-specific details |
-| `D/derivations.json` | Input/content hashes and text-stage processing dependencies for persisted-view reuse; review bindings remain separate |
+| `D/derivations.json` | Input/content hashes and each view's processing dependencies, for every document kind (`stage_planning.processing_dependencies`), for persisted-view reuse |
 
 Report reads run files and the model manifest, without the corpus, wiki, engine or cache. Diff reads two runs and optionally cache-key components for attribution, never cached response contents or the live graph. The default baseline is the latest earlier completed run on main. Reports include the written claims' outcomes, clustering decisions, place-stage counts and the site record's disagreement/privacy counts. They do not reconstruct missing graph results from source files: absent stage evidence is reported as unavailable. Detailed HTML/JSON stays local; `report.md` and `diff.md` contain the aggregate summaries used as development evidence.
 
