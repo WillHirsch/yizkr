@@ -349,7 +349,7 @@ class Run:
         )
         self.driver._config = config
         self.engine = Adjudicator()
-        self.driver._engines[scratchwrite.PLACE_ROLE] = self.engine
+        self.driver.resources.engines[scratchwrite.PLACE_ROLE] = self.engine
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self.documents = []
         for name, data, found in documents():
@@ -602,7 +602,7 @@ def test_a_scratch_run_asks_and_writes_its_places_after_a_reset(
             for qid in (mockburg, koshnovka, prison, stadtkreis)
         }
         second = Run(tmp_path, config, resets, client, f"live-201b-{MARK}")
-        second.driver._engines[scratchwrite.PLACE_ROLE] = first.engine
+        second.driver.resources.engines[scratchwrite.PLACE_ROLE] = first.engine
         second.stages(
             monkeypatch,
             "clustering",
