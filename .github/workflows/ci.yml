@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       lane_stacks:
-        description: Most fictional-lane group stacks at once; blank keeps the launcher's default
+        description: Most group stacks at once in every fictional lane job; blank keeps each job's declared limit
         type: string
         default: ""
 
@@ -25,6 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       prose_only: ${{ steps.scope.outputs.prose_only }}
+      lane_jobs: ${{ steps.partition.outputs.lane_jobs }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -32,6 +33,13 @@ jobs:
       - name: Classify the tested change
         id: scope
         run: python3 scripts/ci_scope.py
+      # Runs whatever the change, so that the lane's matrix never meets an
+      # empty value; a partition the launcher refuses fails this job.
+      - name: Declare the fictional lane jobs
+        id: partition
+        run: |
+          lane_jobs=$(python3 scripts/fictional_integration.py list --json)
+          echo "lane_jobs=$lane_jobs" >> "$GITHUB_OUTPUT"
       - uses: astral-sh/setup-uv@v8.3.2
         with:
           enable-cache: true
@@ -54,40 +62,128 @@ jobs:
           tests/unit/test_engine_limits.py::TestPinDocs
           tests/unit/test_doc_references.py
 
-  fictional-integration:
-    # Spend database-runner minutes only after offline checks pass.
+  fictional-lane:
+    # Spend database-runner minutes only after offline checks pass. Each
+    # job runs on a runner of its own the groups that the launcher's
+    # partition gives it, and the first failure cancels the others.
+    name: fictional-lane (${{ matrix.name }})
     needs: test
     if: needs.test.outputs.prose_only != 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    # A hang guard; docs/TESTING.md gives each job's time budget.
+    timeout-minutes: 25
+    strategy:
+      fail-fast: true
+      matrix: ${{ fromJSON(needs.test.outputs.lane_jobs) }}
     env:
       # The lane's evidence and lock directory, recovered and uploaded below.
       LANE_STATE: /tmp/fictional-integration-evidence
+      # This job's groups, separated by spaces, and its stack limit; the
+      # steps read them here, never from the matrix inside a script.
+      LANE_GROUPS: ${{ matrix.groups }}
+      LANE_JOB_STACKS: ${{ matrix.stacks }}
     steps:
       - uses: actions/checkout@v7
       - name: Required real writer/query checks
-        # Only a manual run sets LANE_STACKS, to measure another limit.
-        # A cancel signals this step's own process alone, and later kills
-        # it alone: exec makes that process make, which passes SIGTERM to
-        # the launcher, and --hand-off has the launcher reap its CLIs and
-        # exit, leaving its stacks to the next step.
+        # Only a manual run sets LANE_STACKS, to measure another limit; it
+        # replaces every lane job's own. A cancel signals this step's own
+        # process alone, and later kills it alone: exec makes that process
+        # make, which passes SIGTERM to the launcher, and --hand-off has
+        # the launcher reap its CLIs and exit, leaving its stacks to the
+        # next step.
         env:
           LANE_STACKS: ${{ inputs.lane_stacks }}
         run: |
           case "$LANE_STACKS" in
-            "") stacks="" ;;
+            "") stacks="--stacks $LANE_JOB_STACKS" ;;
             *[!0-9]*) echo "lane_stacks must be a whole number" >&2; exit 2 ;;
             *) stacks="--stacks $LANE_STACKS" ;;
           esac
-          exec make test-integration ARGS="--state $LANE_STATE --hand-off $stacks"
+          groups=""
+          for group in $LANE_GROUPS; do groups="$groups --group $group"; done
+          if [ -z "$groups" ]; then
+            echo "this lane job names no group" >&2
+            exit 2
+          fi
+          exec make test-integration ARGS="--state $LANE_STATE --hand-off $stacks$groups"
       - name: Recover interrupted fictional stack
         if: always()
         # A cancelled launcher can outlive its step; the wait for its lock
         # leaves this step and the upload most of the five minutes GitHub
         # gives a cancelled job.
-        run: make integration-down ARGS="--state $LANE_STATE --wait-for-lock 60"
+        run: |
+          groups=""
+          for group in $LANE_GROUPS; do groups="$groups --group $group"; done
+          make integration-down ARGS="--state $LANE_STATE --wait-for-lock 60$groups"
+      # A re-run of this job replaces its earlier evidence.
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: fictional-integration-evidence-${{ matrix.name }}
+          path: ${{ env.LANE_STATE }}/
+          overwrite: true
+
+  fictional-integration:
+    # The lane's result: every lane job's evidence verified together. It
+    # runs after a failed or cancelled lane job too, and fails then.
+    needs: [test, fictional-lane]
+    if: ${{ !cancelled() && needs.test.result == 'success' && needs.test.outputs.prose_only != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Reading the run's job timestamps needs actions: read. A job that sets
+    # permissions has no scope it does not list, its checkout's included.
+    permissions:
+      actions: read
+      contents: read
+    env:
+      # The aggregate evidence, with every lane job's folder beneath it.
+      AGGREGATE: /tmp/fictional-integration-evidence
+      LANE_EVIDENCE: /tmp/fictional-integration-evidence/jobs
+      LANE_RESULT: ${{ needs.fictional-lane.result }}
+    steps:
+      - uses: actions/checkout@v7
+      # The latest evidence of every lane job of this run, re-runs included.
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: fictional-integration-evidence-*
+          path: ${{ env.LANE_EVIDENCE }}
+      - name: Verify the lane jobs' evidence together
+        # Only a manual run sets LANE_STACKS, which then every lane job ran
+        # at. GITHUB_SHA is the revision each job checked out and recorded.
+        env:
+          LANE_STACKS: ${{ inputs.lane_stacks }}
+        run: |
+          if [ "$LANE_RESULT" != success ]; then
+            echo "the lane jobs' result is '$LANE_RESULT', not success" >&2
+            exit 1
+          fi
+          case "$LANE_STACKS" in
+            "") stacks="" ;;
+            *[!0-9]*) echo "lane_stacks must be a whole number" >&2; exit 2 ;;
+            *) stacks="--stacks $LANE_STACKS" ;;
+          esac
+          python3 scripts/fictional_integration.py verify --revision "$GITHUB_SHA" --output "$AGGREGATE" $stacks "$LANE_EVIDENCE"/*
+      - name: Report the lane jobs' times
+        if: always()
+        # Each lane job's latest run, by the attempt that ran it, and the
+        # time of the jobs this attempt ran, from the first one's start to
+        # the last lane job's end, by the run's job timestamps; a job that a
+        # re-run carries over counts as the earlier attempt's. The report
+        # goes to the job summary and to this step's log. Reported only: a
+        # failure to read the timestamps leaves the verdict as it is.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          jobs="$RUNNER_TEMP/jobs.json"
+          if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" > "$jobs" &&
+            python3 scripts/ci_job_times.py "$jobs" > "$RUNNER_TEMP/times.md"; then
+            tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/times.md"
+          else
+            printf '%s\n' "### Lane job times" "" "The run's job timestamps could not be read." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: fictional-integration-evidence
-          path: ${{ env.LANE_STATE }}/
+          path: ${{ env.AGGREGATE }}/
+          overwrite: true

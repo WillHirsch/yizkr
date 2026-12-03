@@ -107,7 +107,7 @@ In the containerised CLI (`docker-compose.localhost.yml`), a set path that does 
 
 ## Fictional integration lane
 
-`make test-integration` from the repository root builds and removes a separate fictional Wikibase/WDQS deployment. It uses `fictional-integration/compose.yml`, without this deployment's settings, credentials, ports, volumes or mounts. CI runs it as the `fictional-integration` job. See [TESTING](../docs/TESTING.md#live-integration-and-the-transition) for setup, evidence, limitations and recovery after interruption.
+`make test-integration` from the repository root builds and removes a separate fictional Wikibase/WDQS deployment. It uses `fictional-integration/compose.yml`, without this deployment's settings, credentials, ports, volumes or mounts. CI runs it in parallel lane jobs, each for its share of the groups, and its `fictional-integration` job verifies their evidence together. See [TESTING](../docs/TESTING.md#live-integration-and-the-transition) for setup, evidence, limitations and recovery after interruption.
 
 ## Smoke test
 

@@ -58,10 +58,10 @@ change neither the source's item nor any of the statement batch's.
 The outcome for U+1E08F rests on the interpreter's Unicode tables (14.0.0
 on the locked Python 3.11) and on those of the wikibase/wikibase:7 image
 (Unicode 15.0); the case fails, naming the character, on an interpreter
-whose tables assign it. The cases share their stack with other required
-cases, so every title, label and file of theirs is this module's own, and
-they write after the cases that compare snapshots of the whole stack
-(scripts/fictional_integration.py). The people and places are the example
+whose tables assign it. The cases run on a stack of their own, apart from
+the cases that compare snapshots of their whole stack
+(scripts/fictional_integration.py), and every title, label and file of
+theirs is this module's own. The people and places are the example
 universe's (docs/EXAMPLES.md); no model is called.
 """
 

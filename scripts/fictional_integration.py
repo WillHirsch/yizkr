@@ -8,9 +8,14 @@ runs on its own fresh stack, and every run tears down its own stacks, including
 on failure or a first SIGINT or SIGTERM. With `--hand-off`, as CI runs it, a
 signal instead reaps the run's CLIs and leaves the stacks to `down`. `down`
 recovers resources after a hand-off or a hard kill, and with `--wait-for-lock`
-waits for a running invocation to exit; `list` prints the declared groups and
-cases. With `--measure`, `run` and `down` take the opt-in measurement cases
-instead of the required ones, and `run` writes the report each records.
+waits for a running invocation to exit. `run` and `down` take every declared
+group, or with `--group` only those named, as each of CI's lane jobs runs its
+share; the other groups' stacks are torn down as cleanup only. `list` prints
+the declared groups and cases and CI's lane jobs, and `list --json` the jobs
+for CI's matrix. `verify` checks the evidence of every lane job of a CI run
+together and writes the aggregate evidence. With `--measure`, `run` and `down`
+take the opt-in measurement cases instead of the required ones, and `run`
+writes the report each records.
 """
 
 from __future__ import annotations
@@ -58,24 +63,22 @@ class Case(NamedTuple):
 
 # Every required case, declared once with the group whose fresh stack runs
 # it. Groups start in the order of their first case, so the longest group
-# comes first, and each runs its cases in the order listed. The pytest
-# selectors, result checks, evidence, cleanup and the `list` command all
-# derive from this tuple: a new case is one entry and a new group is a new
-# name. To keep the lane within its time budget in docs/TESTING.md, a new
-# case joins the group with the most room, and a case that resets or
-# restarts its stack takes a group of its own.
+# comes first and the shortest come last, and each runs its cases in the
+# order listed. The pytest selectors, result checks, evidence, cleanup and
+# the `list` command all derive from this tuple: a new case is one entry
+# and a new group is a new name, which also joins a job of CI_JOBS below.
+# A new case joins a group as its stack's ordering allows, and a case that
+# resets or restarts its stack takes a group of its own; docs/TESTING.md
+# gives the placement rule that keeps CI's lane jobs within their budget.
 REQUIRED_CASES = (
     Case(
         "cohort",
         "test_cohort_additions",
         "test_protected_cohort_choices_claims_and_creation_recovery",
     ),
-    # Before any case in its stack that leaves untyped legacy items.
-    Case(
-        "cohort",
-        "test_cohort_additions",
-        "test_saved_image_reading_reaches_reviewed_claim_application",
-    ),
+    # These compare snapshots of their whole stack, so the stored-shapes
+    # cases, which leave unknown values, a curator's no value and terms in
+    # the instance's own order on theirs, run on a stack of their own.
     Case(
         "assignments",
         "test_assignment_writes",
@@ -85,51 +88,6 @@ REQUIRED_CASES = (
         "assignments",
         "test_assignment_writes",
         "test_partial_writes_recover_and_ambiguous_support_refuses",
-    ),
-    # After the two cases above, which compare snapshots of their whole
-    # stack: these leave unknown values, a curator's no value and terms in
-    # the instance's own order on it.
-    Case(
-        "assignments",
-        "test_stored_shapes",
-        "test_unknown_values_are_written_once_apart_from_a_curators_no_value",
-    ),
-    Case(
-        "assignments",
-        "test_stored_shapes",
-        "test_quantities_and_a_century_are_kept_as_wikibase_counts_them",
-    ),
-    Case(
-        "assignments",
-        "test_stored_shapes",
-        "test_a_gedcom_export_without_a_language_is_kept_undetermined",
-    ),
-    Case(
-        "assignments",
-        "test_stored_shapes",
-        "test_text_sent_decomposed_is_kept_in_nfc_each_page_its_own_block",
-    ),
-    Case(
-        "assignments",
-        "test_stored_shapes",
-        "test_locators_are_kept_on_one_line_cleaned_up_and_within_the_limit",
-    ),
-    Case(
-        "assignments",
-        "test_stored_shapes",
-        "test_terms_are_kept_trimmed_cleaned_up_in_nfc_and_within_the_limit",
-    ),
-    Case(
-        "assignments",
-        "test_stored_shapes",
-        "test_a_character_python_does_not_know_is_kept_in_the_instances_order",
-    ),
-    # Last of the module: it repeats every registration, run item and
-    # batch write the cases above made.
-    Case(
-        "assignments",
-        "test_stored_shapes",
-        "test_a_repeated_write_through_a_fresh_client_sends_no_edit",
     ),
     Case(
         "identity",
@@ -189,10 +147,7 @@ REQUIRED_CASES = (
     # A cohort-additions case. Like that module's other cases it runs
     # before any case that leaves untyped legacy items, and before the
     # write-query case writes a person of its people's name with no
-    # indexed binding, so first in its group. It is in this group, which
-    # without it was the shortest of the four that start at once, so that
-    # this group and the group that then takes its stack still end before
-    # the cohort group, the longest.
+    # indexed binding, so first in its group.
     Case(
         "write-query",
         "test_cohort_additions",
@@ -276,6 +231,58 @@ REQUIRED_CASES = (
         "test_media_uploads",
         "test_bytes_two_files_hold_are_flagged_against_both_items",
     ),
+    # On a stack apart from the assignment-write cases, which compare
+    # snapshots of their whole stack.
+    Case(
+        "stored-shapes",
+        "test_stored_shapes",
+        "test_unknown_values_are_written_once_apart_from_a_curators_no_value",
+    ),
+    Case(
+        "stored-shapes",
+        "test_stored_shapes",
+        "test_quantities_and_a_century_are_kept_as_wikibase_counts_them",
+    ),
+    Case(
+        "stored-shapes",
+        "test_stored_shapes",
+        "test_a_gedcom_export_without_a_language_is_kept_undetermined",
+    ),
+    Case(
+        "stored-shapes",
+        "test_stored_shapes",
+        "test_text_sent_decomposed_is_kept_in_nfc_each_page_its_own_block",
+    ),
+    Case(
+        "stored-shapes",
+        "test_stored_shapes",
+        "test_locators_are_kept_on_one_line_cleaned_up_and_within_the_limit",
+    ),
+    Case(
+        "stored-shapes",
+        "test_stored_shapes",
+        "test_terms_are_kept_trimmed_cleaned_up_in_nfc_and_within_the_limit",
+    ),
+    Case(
+        "stored-shapes",
+        "test_stored_shapes",
+        "test_a_character_python_does_not_know_is_kept_in_the_instances_order",
+    ),
+    # Last of the module: it repeats every registration, run item and
+    # batch write the cases above made.
+    Case(
+        "stored-shapes",
+        "test_stored_shapes",
+        "test_a_repeated_write_through_a_fresh_client_sends_no_edit",
+    ),
+    # A cohort-additions case, which like that module's other cases runs
+    # before any case on its stack that leaves untyped legacy items; its
+    # stack is its own.
+    Case(
+        "saved-image",
+        "test_cohort_additions",
+        "test_saved_image_reading_reaches_reviewed_claim_application",
+    ),
     # It asserts over its whole stack, so it runs first in the `queries`
     # group, before any other case writes to that group's stack.
     Case(
@@ -337,12 +344,13 @@ REQUIRED_CASES = (
         "test_the_queue_pages_list_the_fixtures_entries",
     ),
 )
-# Group names become Compose project suffixes and evidence folder names.
+# Group names become Compose project suffixes and evidence folder names, and
+# CI lane job names part of their evidence artifacts' names.
 GROUP_NAME = re.compile(r"[a-z][a-z0-9-]*")
 # At most this many group stacks exist at once unless --stacks says
-# otherwise. Of the limits measured on CI's four-CPU runner, four gave the
-# shortest lane, although cases on the whole run slower than with two at
-# once.
+# otherwise, as in a run of every group on one host. Of the limits measured
+# for such a run on a four-CPU GitHub runner, four gave the shortest lane,
+# although cases on the whole run slower than with two at once.
 DEFAULT_STACKS = 4
 
 
@@ -355,6 +363,32 @@ def case_groups(cases) -> dict[str, tuple[Case, ...]]:
 
 
 GROUPS = case_groups(REQUIRED_CASES)
+
+
+class LaneJob(NamedTuple):
+    """One of CI's lane jobs: the groups it runs, each on a fresh stack of
+    its own, at most `stacks` at once."""
+
+    name: str
+    groups: tuple[str, ...]
+    stacks: int
+
+
+# CI's lane jobs, each on a runner of its own, declared once: `list --json`
+# gives them to the workflow's matrix, and `verify` checks their evidence
+# against them. Every declared group is in exactly one job. One job runs
+# more groups than its stack limit at a limit of two or more, so that CI
+# also runs concurrent stacks and a group that waits for a removed stack,
+# as a run of every group on one host does. docs/TESTING.md gives each
+# job's time budget and where a new group goes.
+CI_JOBS = (
+    LaneJob("cohort", ("cohort",), 1),
+    LaneJob("assignments", ("assignments",), 1),
+    LaneJob("clusters", ("clusters",), 1),
+    LaneJob("write-query", ("write-query",), 1),
+    LaneJob("identity", ("identity",), 1),
+    LaneJob("small-groups", ("stored-shapes", "saved-image", "queries"), 2),
+)
 
 # Opt-in measurements, never required and never run by CI: `run --measure`
 # runs these cases instead of the required ones, each group on a fresh
@@ -396,6 +430,71 @@ def check_declaration(cases) -> None:
             raise LaneError(
                 f"invalid required integration group name: {case.group!r}"
             )
+
+
+def check_partition(jobs, cases) -> None:
+    """Refuse CI lane jobs that do not run every declared group exactly
+    once, each job under a name of its own with at least one stack, or
+    that leave no job with groups waiting for a stack."""
+    declared = case_groups(cases)
+    names = [job.name for job in jobs]
+    if len(set(names)) != len(names):
+        raise LaneError("a CI lane job name is declared twice")
+    placed = []
+    for job in jobs:
+        if not GROUP_NAME.fullmatch(job.name):
+            raise LaneError(f"invalid CI lane job name: {job.name!r}")
+        if not isinstance(job.stacks, int) or job.stacks < 1:
+            raise LaneError(f"CI lane job {job.name} needs at least one stack")
+        if not job.groups:
+            raise LaneError(f"CI lane job {job.name} runs no group")
+        placed.extend(job.groups)
+    unknown = [name for name in placed if name not in declared]
+    if unknown:
+        raise LaneError(f"CI lane jobs name undeclared groups: {unknown}")
+    twice = sorted({name for name in placed if placed.count(name) > 1})
+    if twice:
+        raise LaneError(f"CI lane jobs name groups twice: {twice}")
+    missing = [name for name in declared if name not in placed]
+    if missing:
+        raise LaneError(f"no CI lane job runs the groups {missing}")
+    if not any(len(job.groups) > job.stacks >= 2 for job in jobs):
+        raise LaneError(
+            "no CI lane job runs more groups than its stack limit at a "
+            "limit of two or more"
+        )
+
+
+def partition_json(jobs) -> str:
+    """CI's lane jobs on one line, as the workflow's matrix takes them."""
+    return json.dumps(
+        {
+            "include": [
+                {
+                    "name": job.name,
+                    "groups": " ".join(job.groups),
+                    "stacks": job.stacks,
+                }
+                for job in jobs
+            ]
+        },
+        separators=(",", ":"),
+    )
+
+
+def selected_groups(names, declared) -> list[str]:
+    """The groups `names` gives, in declaration order; every declared group
+    when it is None. Refuse no name, an unknown name or one given twice."""
+    if names is None:
+        return list(declared)
+    if not names:
+        raise LaneError("no group is selected")
+    unknown = [name for name in names if name not in declared]
+    if unknown:
+        raise LaneError(f"no group is declared as {unknown}")
+    if len(set(names)) != len(names):
+        raise LaneError("a group is selected twice")
+    return [name for name in declared if name in names]
 
 
 # The timing report lists this many of the slowest completed cases.
@@ -459,17 +558,39 @@ def kill_process(process) -> None:
     process.wait(timeout=10)
 
 
-def run(args, *, env=None, capture=False, check=True, cwd=REPO, timeout=None):
+def run(
+    args,
+    *,
+    env=None,
+    capture=False,
+    check=True,
+    cwd=REPO,
+    timeout=None,
+    echo=False,
+):
+    """Run a command in a session of its own, reaped on any exception. With
+    `echo`, print its output and error output as they come and return them
+    as its output too."""
     process = subprocess.Popen(
         args,
         cwd=cwd,
         env=env,
         text=True,
-        stdout=subprocess.PIPE if capture else None,
+        errors="replace" if echo else None,
+        stdout=subprocess.PIPE if capture or echo else None,
+        stderr=subprocess.STDOUT if echo else None,
         start_new_session=True,
     )
     try:
-        output, _ = process.communicate(timeout=timeout)
+        if echo:
+            lines = []
+            for line in process.stdout:
+                print(line, end="", flush=True)
+                lines.append(line)
+            process.wait(timeout=timeout)
+            output = "".join(lines)
+        else:
+            output, _ = process.communicate(timeout=timeout)
     except BaseException:
         kill_process(process)
         raise
@@ -572,6 +693,24 @@ def runtime_code_evidence(output: str) -> dict:
             "runtime code admission probe did not establish evidence"
         )
     return value
+
+
+# BuildKit's plain progress names each base image by the digest its tag
+# resolved to: "#5 [stage-0 1/8] FROM name:tag@sha256:<hex>".
+BASE_IMAGE = re.compile(
+    r"^#\d+ \[[^\]\n]*\] FROM ([^\s@]+)@(sha256:[0-9a-f]{64})\b",
+    re.MULTILINE,
+)
+
+
+def base_images(output: str) -> dict[str, str]:
+    """Each base image a build's plain progress names, with its digest;
+    none when it names none, or names one image by two digests."""
+    found: dict[str, str] = {}
+    for reference, digest in BASE_IMAGE.findall(output):
+        if found.setdefault(reference, digest) != digest:
+            return {}
+    return found
 
 
 def case_seconds(case: ET.Element) -> float | None:
@@ -1067,7 +1206,36 @@ def write_evidence(path: Path, evidence: dict) -> None:
 
 
 def seconds_text(value) -> str:
-    return "-" if value is None else f"{value:.0f}"
+    """Whole seconds, or "-" for a duration not recorded as a number."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return "-"
+    return f"{value:.0f}"
+
+
+# A group's phases, as its evidence records them.
+PHASES = (
+    "stack_seconds",
+    "checks_seconds",
+    "teardown_seconds",
+    "elapsed_seconds",
+)
+
+
+def phase_cells(group: dict) -> str:
+    return " | ".join(seconds_text(group.get(key)) for key in PHASES)
+
+
+def slowest_rows(cases: list[tuple[str, dict]]) -> list[str]:
+    """The slowest completed cases, each after its labels' cells."""
+    ordered = sorted(cases, key=lambda item: -(item[1]["seconds"] or 0))
+    rows = []
+    for label, case in ordered[:SLOWEST]:
+        module = case["module"].rpartition(".")[2]
+        rows.append(
+            f"| {seconds_text(case['seconds'])} | {label} | "
+            f"{module}::{case['name']} |"
+        )
+    return rows
 
 
 def timing_report(evidence: dict) -> str:
@@ -1084,22 +1252,9 @@ def timing_report(evidence: dict) -> str:
     ]
     cases = []
     for name, group in evidence["groups"].items():
-        lines.append(
-            f"| {name} | "
-            + " | ".join(
-                seconds_text(group.get(key))
-                for key in (
-                    "stack_seconds",
-                    "checks_seconds",
-                    "teardown_seconds",
-                    "elapsed_seconds",
-                )
-            )
-            + " |"
-        )
+        lines.append(f"| {name} | {phase_cells(group)} |")
         checks = group.get("checks", {})
         cases.extend((name, case) for case in checks.get("cases", ()))
-    cases.sort(key=lambda item: -(item[1]["seconds"] or 0))
     lines += [
         "",
         f"The {min(SLOWEST, len(cases))} slowest of {len(cases)} completed "
@@ -1107,23 +1262,21 @@ def timing_report(evidence: dict) -> str:
         "",
         "| Seconds | Group | Case |",
         "| ---: | --- | --- |",
+        *slowest_rows(cases),
     ]
-    for name, case in cases[:SLOWEST]:
-        module = case["module"].rpartition(".")[2]
-        lines.append(
-            f"| {seconds_text(case['seconds'])} | {name} | "
-            f"{module}::{case['name']} |"
-        )
     return "\n".join(lines) + "\n"
 
 
-def report_timings(evidence: dict) -> None:
-    """Print the timings; a GitHub job summary receives them as well."""
-    report = timing_report(evidence)
+def publish_report(report: str) -> None:
+    """Print a report; a GitHub job summary receives it as well."""
     print(report, end="", flush=True)
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with suppress(OSError), Path(summary).open("a") as stream:
             stream.write(report)
+
+
+def report_timings(evidence: dict) -> None:
+    publish_report(timing_report(evidence))
 
 
 def execute(
@@ -1132,14 +1285,18 @@ def execute(
     *,
     stacks: int = DEFAULT_STACKS,
     cases=REQUIRED_CASES,
+    select=None,
     recover=(),
     invocation: str = "make test-integration",
     hand_off: bool = False,
     wait: float = 0,
 ) -> None:
-    """Run or recover the groups of `cases`. The groups of `recover` that
-    `cases` lacks are torn down too, before a run and by `down`, but are
-    neither run nor reported. `invocation` names the run in its evidence.
+    """Run or recover the groups of `cases` that `select` names, or every
+    one when `select` is None; an empty `select` is refused before any
+    Docker command. The other groups of `cases`, and the groups of
+    `recover` that `cases` lacks, are torn down too, before a run and by
+    `down`, but are neither run nor reported. `invocation` names the run in
+    its evidence.
 
     A run removes its stacks after success, failure or a first SIGINT or
     SIGTERM. With `hand_off`, a signal instead reaps the run's CLIs and
@@ -1147,6 +1304,8 @@ def execute(
     lock, this one waits up to `wait` seconds for it to exit, which main()
     allows `down` alone."""
     check_declaration(cases)
+    declared = case_groups(cases)
+    selection = selected_groups(select, declared)
     if stacks < 1:
         raise LaneError("the lane needs at least one stack at a time")
     key = hashlib.sha256(f"{REPO}\0{state}".encode()).hexdigest()[:16]
@@ -1181,11 +1340,13 @@ def execute(
                 state / name,
                 compose(f"{project}-{name}"),
             )
-            for name, members in case_groups(cases).items()
+            for name, members in declared.items()
+            if name in selection
         ]
-        # Cleanup-only recovery: the groups of `recover` that `cases` lacks,
-        # and the unsuffixed project of older launchers. Their folder is the
-        # state directory itself, and the evidence does not list them.
+        # Cleanup-only recovery: the groups of `cases` not selected, those
+        # of `recover` that `cases` lacks, and the unsuffixed project of
+        # older launchers. Their folder is the state directory itself, and
+        # the evidence lists them only in its count of what remains.
         groups = [
             *active,
             *(
@@ -1196,8 +1357,8 @@ def execute(
                     state,
                     compose(f"{project}-{name}"),
                 )
-                for name in case_groups(recover)
-                if name not in case_groups(cases)
+                for name in dict.fromkeys([*declared, *case_groups(recover)])
+                if name not in selection
             ),
             Group("legacy", (), project, state, compose(project)),
         ]
@@ -1209,8 +1370,15 @@ def execute(
             "status": "failed",
             "teardown": "pending",
             "stacks": stacks,
+            "selected_groups": selection,
+            "complete_lane": len(selection) == len(declared),
             "groups": {group.name: group.evidence for group in active},
         }
+        # Which CI run and attempt a run belongs to, when Actions says.
+        if command == "run":
+            for variable in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"):
+                if value := os.environ.get(variable):
+                    evidence[variable.lower()] = value
         # Cleanup-only preserves the verification record of an earlier run.
         if command == "down":
             for group in active:
@@ -1252,7 +1420,9 @@ def execute(
         failure = None
         try:
             if command == "run":
-                for folder in [state, *(group.state for group in active)]:
+                # Every declared group's earlier results go, so that the
+                # state of a selection holds no other group's either.
+                for folder in [state, *(state / name for name in declared)]:
                     for name in (
                         "results.xml",
                         "evidence.json",
@@ -1310,6 +1480,7 @@ def execute(
                 build = [
                     *docker,
                     "build",
+                    "--progress=plain",
                     "--tag",
                     image,
                     "--file",
@@ -1318,7 +1489,13 @@ def execute(
                 ca_bundle = os.environ.get("CODEX_PROXY_CERT")
                 if ca_bundle:
                     build += ["--secret", f"id=proxy_ca,src={ca_bundle}"]
-                run([*build, str(context)], env=env)
+                built = run([*build, str(context)], env=env, echo=True)
+                # Recorded empty when the output names no digest; `verify`
+                # refuses that, but a run does not fail for it.
+                base = base_images(built.stdout)
+                evidence["base_images"] = base
+                for group in active:
+                    group.evidence["base_images"] = base
                 probe_group = active[0]
                 probe_group.cleaned = False
                 code_probe = run(
@@ -1349,7 +1526,7 @@ def execute(
                 evidence["checks"] = combine_results(
                     [group.state / "results.xml" for group in active],
                     state / "results.xml",
-                    cases,
+                    [case for group in active for case in group.cases],
                 )
                 evidence["status"] = "passed"
         except BaseException as exc:
@@ -1438,6 +1615,255 @@ def execute(
         raise failure
 
 
+def read_evidence(path: Path) -> dict:
+    try:
+        value = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        raise LaneError(f"missing or invalid lane evidence: {path}") from exc
+    if not isinstance(value, dict):
+        raise LaneError(f"lane evidence is not an object: {path}")
+    return value
+
+
+def lane_timing_report(aggregate: dict, cases: list[tuple[str, dict]]) -> str:
+    """Markdown summary of each lane job's wall time, its setup and group
+    phases, and the slowest of `cases` across the lane."""
+    lines = [
+        "### Fictional lane timings by job",
+        "",
+        "Each job's wall time and its staging, image build and code "
+        "admission before its first stack, then each group's phases, in "
+        "seconds, as the job's run recorded them.",
+        "",
+        "| Job | Attempt | Setup | Wall time |",
+        "| --- | ---: | ---: | ---: |",
+    ]
+    for name, job in aggregate["jobs"].items():
+        lines.append(
+            f"| {name} | {job.get('github_run_attempt') or '-'} | "
+            f"{seconds_text(job['setup_seconds'])} | "
+            f"{seconds_text(job['elapsed_seconds'])} |"
+        )
+    lines += [
+        "",
+        "| Job | Group | Stack start | Checks | Teardown | Total |",
+        "| --- | --- | ---: | ---: | ---: | ---: |",
+    ]
+    for name, job in aggregate["jobs"].items():
+        for group in job["groups"]:
+            recorded = aggregate["groups"][group]
+            lines.append(f"| {name} | {group} | {phase_cells(recorded)} |")
+    lines += [
+        "",
+        f"The {min(SLOWEST, len(cases))} slowest of {len(cases)} completed "
+        "cases, in seconds. A group's first case includes its bootstrap.",
+        "",
+        "| Seconds | Job | Group | Case |",
+        "| ---: | --- | --- | --- |",
+        *slowest_rows(cases),
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def check_passed(where, record, revision: str, shared: dict) -> None:
+    """Refuse evidence of a job or group that did not pass and tear down
+    cleanly, or that tested other code than the rest of the lane."""
+    if not isinstance(record, dict):
+        raise LaneError(f"{where}: evidence is not an object")
+    if record.get("status") != "passed" or record.get("teardown") != "passed":
+        raise LaneError(f"{where}: did not pass and tear down")
+    remaining = record.get("remaining_resources")
+    if not isinstance(remaining, dict) or any(remaining.values()):
+        raise LaneError(f"{where}: resources remain or were not counted")
+    if record.get("dirty") is not False:
+        raise LaneError(f"{where}: tested a changed working tree")
+    if record.get("dirty_code_refused") is not True:
+        raise LaneError(f"{where}: code admission did not refuse an edit")
+    if record.get("revision") != revision:
+        raise LaneError(
+            f"{where}: tested revision {record.get('revision')}, "
+            f"not {revision}"
+        )
+    for key in ("source_sha256", "runtime_snapshot_commit", "base_images"):
+        value = record.get(key)
+        if not value:
+            raise LaneError(f"{where}: no {key} recorded")
+        if shared.setdefault(key, value) != value:
+            raise LaneError(f"{where}: another {key} than the other jobs'")
+
+
+def server_images(where, record, test_image: str) -> dict[str, str]:
+    """A group's image references and IDs, but for the test image's."""
+    lines = record.get("images")
+    if not isinstance(lines, list) or not all(
+        isinstance(line, str) for line in lines
+    ):
+        raise LaneError(f"{where}: no image references recorded")
+    found: dict[str, set[str]] = {}
+    for line in lines:
+        reference, _, image_id = line.partition(" ")
+        if not reference or not image_id:
+            raise LaneError(f"{where}: malformed image record {line!r}")
+        if reference != test_image:
+            found.setdefault(reference, set()).add(image_id)
+    if not found:
+        raise LaneError(f"{where}: no server image recorded")
+    if any(len(ids) != 1 for ids in found.values()):
+        raise LaneError(f"{where}: one reference names two images")
+    return {reference: ids.pop() for reference, ids in found.items()}
+
+
+def verify_lane(
+    directories: list[Path],
+    revision: str,
+    output: Path,
+    *,
+    stacks: int | None = None,
+    jobs=None,
+    cases=None,
+) -> dict:
+    """Verify the evidence that a run's lane jobs left in `directories`
+    together, and on a pass write the aggregate evidence, results and
+    timing report to `output`, the report to a GitHub job summary too.
+
+    Each directory must hold the passing evidence of one declared job,
+    every job's exactly once, at its declared stack limit or at `stacks`
+    for a manual run that gave one. All must have tested `revision`, with
+    one source hash, runtime snapshot, base image digest and run, and the
+    same server images by ID; together their results must hold every
+    required case once. A refusal raises LaneError, leaving evidence that
+    records the refusal."""
+    jobs = CI_JOBS if jobs is None else jobs
+    cases = REQUIRED_CASES if cases is None else cases
+    output.mkdir(parents=True, exist_ok=True)
+    for name in ("evidence.json", "results.xml", "timings.md"):
+        (output / name).unlink(missing_ok=True)
+    try:
+        check_declaration(cases)
+        check_partition(jobs, cases)
+        aggregate, combined, report = verified_lane(
+            directories, revision, stacks, jobs, cases
+        )
+    except LaneError as exc:
+        write_evidence(
+            output / "evidence.json",
+            {"command": "verify", "status": "failed", "error": str(exc)},
+        )
+        raise
+    (output / "results.xml").write_text(combined)
+    (output / "timings.md").write_text(report)
+    write_evidence(output / "evidence.json", aggregate)
+    publish_report(report)
+    return aggregate
+
+
+def verified_lane(directories, revision, stacks, jobs, cases):
+    """The aggregate evidence, combined results and timing report of
+    lane evidence that `verify_lane` accepts; LaneError otherwise."""
+    declared = case_groups(cases)
+    by_groups = {frozenset(job.groups): job for job in jobs}
+    found: dict[str, tuple[Path, dict]] = {}
+    for directory in directories:
+        evidence = read_evidence(directory / "evidence.json")
+        selection = evidence.get("selected_groups")
+        if not isinstance(selection, list) or not all(
+            isinstance(name, str) for name in selection
+        ):
+            raise LaneError(f"{directory}: no group selection recorded")
+        job = by_groups.get(frozenset(selection))
+        if job is None or len(selection) != len(job.groups):
+            raise LaneError(
+                f"{directory}: its groups {selection} are no CI lane job's"
+            )
+        if job.name in found:
+            raise LaneError(
+                f"{directory} and {found[job.name][0]} both hold the groups "
+                f"of CI lane job {job.name}"
+            )
+        groups = evidence.get("groups")
+        if not isinstance(groups, dict) or set(groups) != set(selection):
+            raise LaneError(f"{directory}: reports other groups than it ran")
+        limit = job.stacks if stacks is None else stacks
+        if evidence.get("stacks") != limit:
+            raise LaneError(
+                f"{directory}: ran at {evidence.get('stacks')} stacks, "
+                f"not {limit}"
+            )
+        found[job.name] = (directory, evidence)
+    missing = [job.name for job in jobs if job.name not in found]
+    if missing:
+        raise LaneError(f"no evidence of the CI lane jobs {missing}")
+
+    shared: dict = {}
+    images: dict[str, str] = {}
+    references = None
+    paths, slow = [], []
+    group_evidence = {}
+    for job in jobs:
+        directory, evidence = found[job.name]
+        check_passed(directory, evidence, revision, shared)
+        run_id = evidence.get("github_run_id")
+        if shared.setdefault("github_run_id", run_id) != run_id:
+            raise LaneError(f"{directory}: evidence of another CI run")
+        test_image = f"{evidence.get('project')}:test"
+        for name in job.groups:
+            where = directory / name
+            record = evidence["groups"][name]
+            check_passed(where, record, revision, shared)
+            recorded = server_images(where, record, test_image)
+            if references is None:
+                references = set(recorded)
+            elif set(recorded) != references:
+                raise LaneError(f"{where}: other server images than others'")
+            for reference, image_id in recorded.items():
+                if images.setdefault(reference, image_id) != image_id:
+                    raise LaneError(
+                        f"{where}: {reference} is another image than the "
+                        "other jobs'"
+                    )
+            path = where / "results.xml"
+            checks = verify_results(path, declared[name])
+            slow += [
+                (f"{job.name} | {name}", case) for case in checks["cases"]
+            ]
+            paths.append(path)
+            group_evidence[name] = record
+    with tempfile.TemporaryDirectory() as tmp:
+        destination = Path(tmp) / "results.xml"
+        checks = combine_results(paths, destination, cases)
+        combined = destination.read_text()
+
+    aggregate = {
+        "command": "verify",
+        "status": "passed",
+        "complete_lane": True,
+        "revision": revision,
+        "dirty": False,
+        "dirty_code_refused": True,
+        "source_sha256": shared["source_sha256"],
+        "runtime_snapshot_commit": shared["runtime_snapshot_commit"],
+        "base_images": shared["base_images"],
+        "images": dict(sorted(images.items())),
+        "github_run_id": shared["github_run_id"],
+        "jobs": {
+            job.name: {
+                "directory": found[job.name][0].name,
+                "groups": list(job.groups),
+                "stacks": found[job.name][1]["stacks"],
+                "github_run_attempt": found[job.name][1].get(
+                    "github_run_attempt"
+                ),
+                "setup_seconds": found[job.name][1].get("setup_seconds"),
+                "elapsed_seconds": found[job.name][1].get("elapsed_seconds"),
+            }
+            for job in jobs
+        },
+        "groups": {name: group_evidence[name] for name in declared},
+        "checks": checks,
+    }
+    return aggregate, combined, lane_timing_report(aggregate, slow)
+
+
 def measurement_reports(state: Path, cases=MEASUREMENT_CASES) -> list[Path]:
     """Write each report the measurement cases recorded as a JUnit property
     to <state>/<property>.json; the paths written."""
@@ -1474,36 +1900,62 @@ def lock_wait(value: str) -> float:
     return seconds
 
 
-def describe(cases) -> str:
-    """The declared groups and their cases, in the order they run."""
+def describe(cases, jobs) -> str:
+    """The declared groups, their cases in the order they run and each
+    group's CI lane job, then the CI lane jobs."""
     grouped = case_groups(cases)
+    job_of = {group: job.name for job in jobs for group in job.groups}
     lines = []
     for name, members in grouped.items():
         count = f"{len(members)} case{'' if len(members) == 1 else 's'}"
-        lines.append(f"{name} ({count})")
+        lines.append(f"{name} ({count}; CI lane job {job_of[name]})")
         lines.extend(f"  {case.selector}" for case in members)
     lines.append(
         f"{len(cases)} required cases in {len(grouped)} groups; "
         f"at most {DEFAULT_STACKS} stacks at once unless --stacks is given"
+    )
+    lines.append(f"{len(jobs)} CI lane jobs, each on a runner of its own:")
+    lines.extend(
+        f"  {job.name}: {' '.join(job.groups)}; at most {job.stacks} "
+        f"stack{'' if job.stacks == 1 else 's'} at once"
+        for job in jobs
     )
     return "\n".join(lines) + "\n"
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("run", "down", "list"))
+    parser.add_argument("command", choices=("run", "down", "list", "verify"))
+    parser.add_argument(
+        "directories",
+        nargs="*",
+        type=Path,
+        metavar="DIRECTORY",
+        help="verify only: the evidence directory of each of a run's CI "
+        "lane jobs",
+    )
     parser.add_argument(
         "--stacks",
         type=stack_limit,
-        default=DEFAULT_STACKS,
-        help="most group stacks at once (default %(default)s); 1 runs and "
-        "tears down each group before starting the next",
+        help=f"most group stacks at once (default {DEFAULT_STACKS}); 1 runs "
+        "and tears down each group before starting the next; with verify, "
+        "the limit a manual CI run gave every lane job instead of its own",
+    )
+    parser.add_argument(
+        "--group",
+        action="append",
+        dest="groups",
+        metavar="NAME",
+        help="run and down only: this declared required group, which may "
+        "be given again for another; the others are torn down but not run "
+        "or reported (default: every group)",
     )
     key = hashlib.sha256(str(REPO).encode()).hexdigest()[:16]
     parser.add_argument(
         "--state",
         type=Path,
-        default=Path(tempfile.gettempdir()) / f"yizkr-fictional-{key}",
+        help="the run's evidence and lock directory (default: one for this "
+        "checkout beneath the system temporary directory)",
     )
     parser.add_argument(
         "--measure",
@@ -1527,11 +1979,46 @@ def main() -> int:
         "the same state to exit before refusing (default: refuse at once); "
         "a run always refuses at once",
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="list only: print CI's lane jobs as one line of JSON for the "
+        "workflow's matrix",
+    )
+    parser.add_argument(
+        "--revision",
+        help="verify only: the revision every lane job must have tested",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        help="verify only: the directory for the aggregate evidence",
+    )
+    # Evidence directories may follow the options, as CI gives them.
+    args = parser.parse_intermixed_args()
     if args.hand_off and args.command != "run":
         parser.error("--hand-off applies to run only")
     if args.wait_for_lock and args.command != "down":
         parser.error("--wait-for-lock applies to down only")
+    if args.groups is not None and (
+        args.command not in ("run", "down") or args.measure
+    ):
+        parser.error("--group applies to run and down of required groups")
+    if args.json and args.command != "list":
+        parser.error("--json applies to list only")
+    verifying = args.command == "verify"
+    if verifying and not (args.directories and args.revision and args.output):
+        parser.error(
+            "verify needs evidence directories, --revision and --output"
+        )
+    if verifying and (args.measure or args.state is not None):
+        parser.error("verify takes neither --measure nor --state")
+    if not verifying and (
+        args.directories or args.revision is not None or args.output
+    ):
+        parser.error(
+            "evidence directories, --revision and --output apply to verify"
+        )
     # Each mode runs and reports its own cases and also tears down the
     # other's stacks, which a killed run on the same state can leave.
     cases, recover = REQUIRED_CASES, MEASUREMENT_CASES
@@ -1541,27 +2028,51 @@ def main() -> int:
         cases, recover = recover, cases
         invocation = 'make test-integration ARGS="--measure"'
         title = "Fictional measurement"
-    if args.command == "list":
+    if verifying:
+        try:
+            verify_lane(
+                args.directories,
+                args.revision,
+                args.output.resolve(),
+                stacks=args.stacks,
+            )
+        except (LaneError, OSError) as exc:
+            print(f"Fictional lane verification failed: {exc}", flush=True)
+            return 1
+        print(f"Fictional lane verified: {args.output}", flush=True)
+        return 0
+    if args.command in ("list", "run"):
+        # The declaration and CI's partition of it, before any Docker
+        # command.
         try:
             check_declaration(REQUIRED_CASES)
+            check_partition(CI_JOBS, REQUIRED_CASES)
         except LaneError as exc:
             print(f"Required fictional integration failed: {exc}", flush=True)
             return 1
-        print(describe(REQUIRED_CASES), end="", flush=True)
+    if args.command == "list":
+        if args.json:
+            print(partition_json(CI_JOBS), flush=True)
+        else:
+            print(describe(REQUIRED_CASES, CI_JOBS), end="", flush=True)
         return 0
+    state = args.state or (
+        Path(tempfile.gettempdir()) / f"yizkr-fictional-{key}"
+    )
     try:
         execute(
             args.command,
-            args.state.resolve(),
-            stacks=args.stacks,
+            state.resolve(),
+            stacks=DEFAULT_STACKS if args.stacks is None else args.stacks,
             cases=cases,
+            select=args.groups,
             recover=recover,
             invocation=invocation,
             hand_off=args.hand_off,
             wait=args.wait_for_lock,
         )
         if args.measure and args.command == "run":
-            for path in measurement_reports(args.state.resolve()):
+            for path in measurement_reports(state.resolve()):
                 print(f"Measurement report: {path}", flush=True)
     except (
         LaneError,
