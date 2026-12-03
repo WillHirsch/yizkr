@@ -12,7 +12,8 @@ end. It gives each lane job's latest run, with the attempt that ran it and
 its time from start to end. It gives the time of the attempt that
 `GITHUB_RUN_ATTEMPT` names over the jobs that attempt ran, from the start of
 the first to the end of the last lane job, and says how many of the lane
-jobs it ran when it did not run them all.
+jobs it ran when it did not run them all. A skipped job, such as the lane
+job of an attempt whose offline job failed, never ran and is left out.
 
 The times are reported, not checked. Records it cannot read make it exit 1,
 with the reason on standard error and nothing on standard output.
@@ -50,8 +51,15 @@ def signature(job: dict) -> tuple[str, str, str]:
 def report(jobs: list[dict], attempt: int) -> str:
     """Markdown of each finished lane job's latest run and of the jobs that
     attempt `attempt` ran, from the jobs' records."""
+    # The records of jobs that ran and ended. A skipped job never ran:
+    # GitHub lists a skipped matrix job once, under its unexpanded name,
+    # which would otherwise count as one more lane job.
     finished = [
-        job for job in jobs if job["started_at"] and job["completed_at"]
+        job
+        for job in jobs
+        if job["started_at"]
+        and job["completed_at"]
+        and job["conclusion"] != "skipped"
     ]
     # The attempt that ran each finished record: the earliest attempt with
     # a record of its name, start and end, of which the others are copies.
