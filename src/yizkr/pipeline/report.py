@@ -18,7 +18,9 @@ the wiki, the engine, the LLM cache or the corpus:
     control.jsonl    pause, resume and abort requests
     <document>/      a document's state.json and its views:
                      transcription.json, batch.json, critique.json and
-                     the extraction's extraction/coverage.json
+                     the extraction's extraction/coverage.json, and of
+                     its side output extraction/place_links.json only
+                     the local IDs and indices of the rows it derived
     excerpts/<sha1>/ the same, for an image a PDF or a deck places on a
                      page or a slide, read as a document of its own
                      (ADR-0008)
@@ -98,7 +100,12 @@ report.md leaves that table out and says the counts are in the local
 report alone: the codes would list the languages the corpus is written
 in, which the operator keeps private (their anomaly thresholds name
 them). No other line of report.md names a language: an alert is counted
-by its check and stage, never by its value or limit.
+by its check and stage, never by its value or limit. The place links
+extraction derived are counted by their coverage's counts, its reasons
+folded into the step's vocabulary (LEFT_OUT_REASONS); their side output
+is read only for the local IDs and indices of the rows derived, never
+for the names it gives the links left out, and those are read for the
+joins alone: none of them is stored.
 
 Some counts need what the run directory does not hold, and the report
 says so (NOT_AVAILABLE) rather than count none: depicts proposals, since
@@ -109,7 +116,10 @@ the run's site stage has counted them on the written graph (its record
 in CORPUS_DIR/site/ gives their total and their count by property, and
 a record of a site stage that did not count them gives none); and flags
 by tier and class, until a stage makes them (`_flags` is where the
-report reads them). A corpus stage's attention reasons are shown by
+report reads them); and the place links extraction derived, until an
+extraction of the run has counted them in its coverage
+(`_aggregate_place_links`).
+A corpus stage's attention reasons are shown by
 label alone, never counted: each is one reason of the stage's one
 attempt, and its figures are in the section of what the stage made
 (the clustering stage's in Clusters). The links the
@@ -166,7 +176,13 @@ from yizkr.pipeline.claim_review import (
 )
 from yizkr.pipeline.claim_statements import REFUSAL_REASONS
 from yizkr.pipeline.clustering import WEDDING_KINDS
-from yizkr.pipeline.critique import AXES, CATEGORIES, Finding
+from yizkr.pipeline.critique import (
+    AXES,
+    CATEGORIES,
+    Finding,
+    artifact_places,
+    claim_of,
+)
 from yizkr.pipeline.critique import entry as critique_entry
 from yizkr.pipeline.document_state import (
     EXCERPT,
@@ -184,6 +200,8 @@ from yizkr.pipeline.monitor import (
     failure_label,
     reason_label,
 )
+from yizkr.pipeline.place_links import REASONS as LINK_REASONS
+from yizkr.pipeline.place_links import SIDE_OUTPUT as LINKS_SIDE_OUTPUT
 from yizkr.pipeline.review_mentions import (
     OBSERVATION_LIMITATIONS,
     observe_mentions,
@@ -431,6 +449,27 @@ NO_BATCH = "no_batch"
 UNREADABLE = "unreadable"
 UNOBSERVABLE = "unobservable"
 ADMISSION_STATES = (OBSERVED, NO_BATCH, UNREADABLE, UNOBSERVABLE)
+# what an extraction's coverage counts of the container mentions and link
+# claims its merge derived from the place records
+# (place_links.Derivation.counts), with the links left out by reason
+LINK_COUNTS = (
+    "mentions_added",
+    "claims_derived",
+    "links_claimed",
+    "links_restated",
+    "links_left_out",
+)
+# every reason a link is left out for: the step's own (place_links.REASONS),
+# the limitation observe_mentions gives an end it does not anchor, or the
+# refusal of claim review's source-location check
+LEFT_OUT_REASONS = frozenset(
+    (*LINK_REASONS, *OBSERVATION_LIMITATIONS, *LOCATION_REFUSALS)
+)
+# why an extraction's coverage gives no such counts (_links_uncounted)
+LINKS_UNCOUNTED = ("predating", "line_range", "empty_container")
+# the strategy the coverage of an empty container's extraction names, which
+# prepares an empty batch without a model call (text_stages.extract)
+EMPTY_CONTAINER = "empty-container"
 # the leading labels of the reasons stages give an output that needs
 # attention: the extraction's fallback tiers and empty batches, and the
 # clustering stage's clusters left unmerged and pairs left undecided
@@ -1286,35 +1325,50 @@ def _batch_stage(document: Document) -> str | None:
     )
 
 
-def _admission(
-    document: Document, reading: dict | None, batch: dict
-) -> dict[str, Any]:
-    """What the assignment path's own checks make of the document's saved
-    views, read as the models it reads them as (Transcription, ClaimBatch):
-    each mention as observe_mentions observes it, anchored or by its
-    limitation; each claim as claim review's source-location check
-    (locate_support) locates its source and then its circumstance source,
-    or NO_READING with no reading; and each claim by its local references
-    (fingerprints.local_refs, the subject, item value and item-valued
-    qualifiers claim review gives roles), all anchored, not all, or none.
-    Every name is one of the checks' own (MENTION_OUTCOMES, CLAIM_OUTCOMES)
-    or OTHER. Views that are not those models are UNREADABLE, and products
-    observe_mentions refuses (duplicate local IDs, a reference with no
-    entity record, a reading of another source) are UNOBSERVABLE."""
+def _models(
+    reading: dict | None, batch: dict
+) -> tuple[ClaimBatch, Transcription | None] | None:
+    """A document's saved batch and transcription read as the models the
+    assignment path reads them as (ClaimBatch, Transcription; None for no
+    reading); None for views that are not those models."""
     try:
-        products = ClaimBatch.model_validate(batch)
-        transcription = (
+        return (
+            ClaimBatch.model_validate(batch),
             Transcription.model_validate(reading)
             if reading is not None
-            else None
+            else None,
         )
     except (ValueError, RecursionError):
+        return None
+
+
+def _admission(
+    document: Document,
+    models: tuple[ClaimBatch, Transcription | None] | None,
+) -> dict[str, Any]:
+    """What the assignment path's own checks make of the document's saved
+    views, read as the models it reads them as (`_models`): each mention as
+    observe_mentions observes it, anchored or by its limitation; each claim
+    as claim review's source-location check (locate_support) locates its
+    source and then its circumstance source, or NO_READING with no reading;
+    and each claim by its local references (fingerprints.local_refs, the
+    subject, item value and item-valued qualifiers claim review gives
+    roles), all anchored, not all, or none. Every name is one of the
+    checks' own (MENTION_OUTCOMES, CLAIM_OUTCOMES) or OTHER. Each mention's
+    outcome is also kept by its local ID (`by_mention`), and each claim's in
+    the batch's order (`by_claim`), for the rows extraction derived
+    (`_place_links`). Views that are not those models are UNREADABLE, and
+    products observe_mentions refuses (duplicate local IDs, a reference with
+    no entity record, a reading of another source) are UNOBSERVABLE."""
+    if models is None:
         return {"status": UNREADABLE}
+    products, transcription = models
     try:
         observations = observe_mentions(document.sha1, products, transcription)
     except ValueError:
         return {"status": UNOBSERVABLE}
     mentions: Counter = Counter()
+    by_mention: dict[str, str] = {}
     anchored: dict[str, bool] = {}
     for observation in observations:
         # claim review's test of a role's mention: anchored, with no
@@ -1325,8 +1379,11 @@ def _admission(
         outcome = (
             observation.limitations[0] if observation.limitations else ANCHORED
         )
-        mentions[_known(outcome, MENTION_OUTCOMES)] += 1
+        outcome = _known(outcome, MENTION_OUTCOMES)
+        by_mention[observation.local_id] = outcome
+        mentions[outcome] += 1
     claims: Counter = Counter()
+    by_claim: list[str] = []
     references: Counter = Counter()
     located: Counter = Counter()
     for claim in products.claims:
@@ -1341,6 +1398,7 @@ def _admission(
             except ClaimRefused as refused:
                 outcome = refused.code
         outcome = _known(outcome, CLAIM_OUTCOMES)
+        by_claim.append(outcome)
         claims[outcome] += 1
         roles = [
             anchored.get(ref.local_id, False)
@@ -1363,6 +1421,8 @@ def _admission(
         "claims": claims,
         "references": references,
         "located_references": located,
+        "by_mention": by_mention,
+        "by_claim": by_claim,
     }
 
 
@@ -1372,8 +1432,9 @@ def _read_views(document: Document, directory: Path, state: dict) -> None:
     the batch's entities by kind and claims by property, and an
     extraction's marriages by their weddings (`_marriages`); the extraction's
     coverage (chunks, rejects, fallback tiers, and the mention records
-    and judgement notes it counts: None for both unless it counts both);
-    the critique's findings by class; and what the assignment path's own
+    and judgement notes it counts: None for both unless it counts both),
+    and the place links its merge derived (`_place_links`); the
+    critique's findings by class; and what the assignment path's own
     checks make of the transcription and the batch (`_admission`). A view
     that is missing or cannot be read counts nothing in the other figures,
     and is noted. The admission counts its document as UNREADABLE instead,
@@ -1405,12 +1466,15 @@ def _read_views(document: Document, directory: Path, state: dict) -> None:
         if stage is not None
         else None
     )
+    models = None
     if stage is None:
         views["admission"] = {"status": NO_BATCH}
     elif batch is None or "transcription" in document.unread:
         views["admission"] = {"status": UNREADABLE}
     else:
-        views["admission"] = _admission(document, found, batch)
+        models = _models(found, batch)
+        views["admission"] = _admission(document, models)
+    coverage = None
     if batch is not None:
         entities = [
             e for e in _list(batch.get("entities")) if isinstance(e, dict)
@@ -1482,12 +1546,187 @@ def _read_views(document: Document, directory: Path, state: dict) -> None:
                 "quotes": _quotes(coverage),
                 "machine_assisted": _machine_assisted(coverage),
             }
+    findings = None
     if document.completed("critique"):
         findings = _view(
             document, "critique", directory / VIEWS["critique"], list
         )
         if findings is not None:
             views["critique"] = _critique(findings)
+    if "coverage" in views:
+        views["place_links"] = _place_links(
+            coverage,
+            views["coverage"],
+            directory,
+            batch,
+            models,
+            views["admission"],
+            findings,
+        )
+
+
+def _place_links(
+    coverage: dict,
+    view: Mapping[str, Any],
+    directory: Path,
+    batch: dict,
+    models: tuple[ClaimBatch, Transcription | None] | None,
+    admission: Mapping[str, Any],
+    findings: list | None,
+) -> dict[str, Any]:
+    """What an extraction's coverage counts of the container mentions and
+    link claims its merge derived from the place records
+    (place_links.Derivation.counts): the mentions added, the claims
+    derived, the links a model claim of the batch already gave
+    (`links_claimed`), those a claim derived for an earlier link already
+    gave (`links_restated`), and the links left out, by reason, each
+    reason one of LEFT_OUT_REASONS or OTHER. A coverage that gives no such
+    counts gives only why (`absent`, `_links_uncounted`).
+
+    The rows derived are those the extraction's side output
+    (place_links.SIDE_OUTPUT) lists: the added mentions by local ID and
+    the derived claims by index in the saved batch. The side output is
+    read for those alone, never for the names it gives the links left
+    out, and only when the coverage counts a derived row. Where it lists
+    them as the coverage counts them (`listed`), they are joined with the
+    critique (`_derived_findings`) and with what the assignment path's
+    own checks make of them (`_derived_outcomes`); where it is missing,
+    cannot be read, or lists other rows than the coverage counts or the
+    batch holds, which the extraction never writes, they are joined with
+    neither, and both are None, as either is for a document with no
+    critique view or whose views the checks did not observe."""
+    found = coverage.get("place_links")
+    found = found if isinstance(found, dict) else {}
+    counts = {key: _counted(found.get(key)) for key in LINK_COUNTS}
+    reasons = _tally(found.get("left_out_by_reason"))
+    if None in counts.values() or reasons is None:
+        return {"absent": _links_uncounted(coverage, view)}
+    rows = _derived_rows(directory, counts, batch)
+    return {
+        **counts,
+        "left_out_by_reason": _folded(
+            reasons, lambda value: _known(value, LEFT_OUT_REASONS)
+        ),
+        "listed": rows is not None,
+        "critique": None
+        if rows is None or findings is None
+        else _derived_findings(rows, models, findings),
+        "admission": None
+        if rows is None or admission["status"] != OBSERVED
+        else _derived_outcomes(rows, admission),
+    }
+
+
+def _links_uncounted(
+    coverage: Mapping[str, Any], view: Mapping[str, Any]
+) -> str:
+    """Why an extraction's coverage counts no derived place links:
+    `empty_container` for an empty container's extraction, which prepares
+    an empty batch without a model call and gives no such counts; else as
+    for its mention records (`_uncounted`): `line_range` where its entity
+    manifest fell back to line ranges, a tier that makes no records and so
+    derives nothing, and `predating` for a coverage written before the
+    counts, or one whose counts are no counts."""
+    if coverage.get("strategy") == EMPTY_CONTAINER:
+        return "empty_container"
+    return _uncounted(view)
+
+
+def _derived_rows(
+    directory: Path, counts: Mapping[str, int], batch: dict
+) -> tuple[frozenset[str], frozenset[int]] | None:
+    """(the local IDs of the mentions extraction added, the indices of the
+    claims it derived) as its side output lists them; none of either for
+    a coverage that counts neither. None where the side output is missing,
+    cannot be read, or does not list as many of each as the coverage
+    counts, each a mention or a claim of the batch."""
+    if not (counts["mentions_added"] or counts["claims_derived"]):
+        return frozenset(), frozenset()
+    listed = _json(directory / "extraction" / LINKS_SIDE_OUTPUT)
+    if not isinstance(listed, dict):
+        return None
+    entities = {
+        _text(entity.get("id"))
+        for entity in _list(batch.get("entities"))
+        if isinstance(entity, dict)
+    }
+    held = range(len(_list(batch.get("claims"))))
+    mentions = _list(listed.get("mentions_added"))
+    claims = _list(listed.get("claims_derived"))
+    if not all(isinstance(m, str) and m in entities for m in mentions):
+        return None
+    if not all(_counted(index) in held for index in claims):
+        return None
+    found = frozenset(mentions), frozenset(claims)
+    if (len(found[0]), len(found[1])) != (len(mentions), len(claims)):
+        return None
+    if (len(mentions), len(claims)) != (
+        counts["mentions_added"],
+        counts["claims_derived"],
+    ):
+        return None
+    return found
+
+
+def _derived_findings(
+    rows: tuple[frozenset[str], frozenset[int]],
+    models: tuple[ClaimBatch, Transcription | None] | None,
+    findings: list,
+) -> dict[str, dict[str, int]] | None:
+    """The critique's valid findings on the rows extraction derived, by
+    category (CATEGORIES, else OTHER): those that name a derived claim, the
+    claim `critique.claim_of` maps them to on the saved batch, with the
+    places the critique stage lists (`critique.artifact_places`); and
+    those on a `within` entry of an added mention, whose entity is that
+    mention and whose container is set. None where a claim was derived
+    and the views are not the models the critique read them as: the batch
+    or the transcription is not of its model's shape, or the transcription
+    completed and its view is missing or cannot be read."""
+    mentions, claims = rows
+    if claims and models is None:
+        return None
+    places = artifact_places(models[1]) if claims else {}
+    on_claims: Counter = Counter()
+    on_containers: Counter = Counter()
+    for stored in findings:
+        try:
+            found = (
+                critique_entry(stored) if isinstance(stored, dict) else None
+            )
+        except (ValueError, TypeError):
+            found = None
+        if not isinstance(found, Finding):
+            continue
+        category = _known(found.category, CATEGORIES)
+        if (
+            claims
+            and found.claim is not None
+            and claim_of(found, models[0], places) in claims
+        ):
+            on_claims[category] += 1
+        if found.container is not None and found.entity in mentions:
+            on_containers[category] += 1
+    return {
+        "derived_claims_by_category": _by_count(on_claims),
+        "added_containers_by_category": _by_count(on_containers),
+    }
+
+
+def _derived_outcomes(
+    rows: tuple[frozenset[str], frozenset[int]], admission: Mapping[str, Any]
+) -> dict[str, dict[str, int]]:
+    """The rows extraction derived as the assignment-admission figures
+    count them (`_admission`): each added mention by its observation
+    outcome, and each derived claim by its location outcome."""
+    mentions, claims = rows
+    return {
+        "added_mentions_by_outcome": _by_count(
+            Counter(admission["by_mention"][mention] for mention in mentions)
+        ),
+        "derived_claims_by_outcome": _by_count(
+            Counter(admission["by_claim"][index] for index in claims)
+        ),
+    }
 
 
 def _retried_line(retried: Mapping[str, int]) -> str:
@@ -2068,6 +2307,7 @@ def _document_record(document: Document) -> dict[str, Any]:
         if batch is not None
         else None,
         "coverage": views.get("coverage"),
+        "place_links": views.get("place_links"),
         "critique": {
             key: dict(value) if isinstance(value, Counter) else value
             for key, value in views["critique"].items()
@@ -3481,6 +3721,7 @@ def _aggregate_content(
                 by_category, lambda value: _known(value, CATEGORIES)
             ),
         },
+        "place_links": _aggregate_place_links(documents),
         "clusters": _aggregate_clusters(clusters, vocabulary),
         "depicts": _depicts(written),
         "write": _aggregate_write(written),
@@ -3489,6 +3730,93 @@ def _aggregate_content(
         "releases": _aggregate_releases(sited, vocabulary),
         "flags": {
             key: flags[key] for key in ("status", "why") if key in flags
+        },
+    }
+
+
+def _aggregate_place_links(documents: dict[str, Document]) -> dict[str, Any]:
+    """The container mentions and link claims the planned documents'
+    extractions derived from the place records, summed over those whose
+    coverage counts them (`_place_links`): the extractions counted and
+    those that derived a claim, the coverage's five counts and its links
+    left out by reason, and the extractions not counted, by why
+    (LINKS_UNCOUNTED), never as 0. The extractions counted whose side
+    output does not list the rows they derived (`unlisted`) are in neither
+    join; of the others, the critique's findings on the rows derived, by
+    category, in those with a critique view whose views the join reads
+    (`_derived_findings`), and the rows derived by what
+    the assignment path's own checks make of them, in those whose views
+    the checks observed. A run none of whose extractions counts them gives
+    the section as not available, with the extractions not counted."""
+    sums: Counter = Counter()
+    reasons: Counter = Counter()
+    absent: Counter = Counter()
+    joined = {
+        name: Counter()
+        for name in (
+            "derived_claims_by_category",
+            "added_containers_by_category",
+            "added_mentions_by_outcome",
+            "derived_claims_by_outcome",
+        )
+    }
+    extractions = deriving = unlisted = critiques = observed = 0
+    for document in documents.values():
+        if not document.planned:
+            continue
+        view = document.views.get("place_links")
+        if view is None:
+            continue
+        if "absent" in view:
+            absent[view["absent"]] += 1
+            continue
+        extractions += 1
+        sums.update({key: view[key] for key in LINK_COUNTS})
+        deriving += bool(view["claims_derived"])
+        reasons.update(view["left_out_by_reason"])
+        unlisted += not view["listed"]
+        for part in ("critique", "admission"):
+            if view[part] is not None:
+                for name, counts in view[part].items():
+                    joined[name].update(counts)
+        critiques += view["critique"] is not None
+        observed += view["admission"] is not None
+    uncounted = {why: absent[why] for why in LINKS_UNCOUNTED}
+    if not extractions:
+        return {
+            "status": NOT_AVAILABLE,
+            "why": "no extraction's coverage counts them ("
+            f"{uncounted['predating']} written before the counts, "
+            f"{uncounted['line_range']} fell back to line ranges, "
+            f"{uncounted['empty_container']} of an empty container)",
+            "absent": uncounted,
+        }
+    return {
+        "extractions": extractions,
+        "documents_deriving": deriving,
+        **{key: sums[key] for key in LINK_COUNTS},
+        "left_out_by_reason": _by_count(reasons),
+        "absent": uncounted,
+        "unlisted": unlisted,
+        "critique": {
+            "extractions": critiques,
+            "derived_claims": joined["derived_claims_by_category"].total(),
+            "derived_claims_by_category": _by_count(
+                joined["derived_claims_by_category"]
+            ),
+            "added_containers": joined["added_containers_by_category"].total(),
+            "added_containers_by_category": _by_count(
+                joined["added_containers_by_category"]
+            ),
+        },
+        "admission": {
+            "extractions": observed,
+            "added_mentions_by_outcome": _by_count(
+                joined["added_mentions_by_outcome"]
+            ),
+            "derived_claims_by_outcome": _by_count(
+                joined["derived_claims_by_outcome"]
+            ),
         },
     }
 
@@ -4455,6 +4783,7 @@ def _content_sections(content: Mapping[str, Any]) -> list[_Section]:
             ],
             3,
         ),
+        *_place_links_sections(content["place_links"]),
         _Section("Clusters", _cluster_blocks(clusters), 3),
         *_write_sections(content),
         *_contradiction_sections(content),
@@ -4465,6 +4794,11 @@ def _content_sections(content: Mapping[str, Any]) -> list[_Section]:
                 [
                     f"{what}: {content[key]['status']}: {content[key]['why']}"
                     for what, key in (
+                        (
+                            "Container mentions and links derived in "
+                            "extraction",
+                            "place_links",
+                        ),
                         ("Depicts claims left out", "depicts"),
                         ("The write", "write"),
                         (
@@ -4700,6 +5034,65 @@ def _write_sections(content: Mapping[str, Any]) -> list[_Section]:
         ]
     sections.append(_Section("Place hierarchy", [shown], 3))
     return sections
+
+
+def _place_links_sections(links: Mapping[str, Any]) -> list[_Section]:
+    """The container mentions and link claims extraction derived from the
+    place records (`_aggregate_place_links`), when an extraction counts
+    them; else none, and the Not available list says why."""
+    if links.get("status") == NOT_AVAILABLE:
+        return []
+    absent = links["absent"]
+    critique, admission = links["critique"], links["admission"]
+    blocks: list[Any] = [
+        [
+            f"Extractions counted: {_n(links['extractions'])}, of which "
+            f"{_n(links['documents_deriving'])} derived a claim; container "
+            f"mentions added: {_n(links['mentions_added'])}; containment "
+            f"claims derived: {_n(links['claims_derived'])}",
+            "Links a place record states that a model claim already gave: "
+            f"{_n(links['links_claimed'])}; that a claim derived for an "
+            f"earlier link already gave: {_n(links['links_restated'])}; "
+            f"left out: {_n(links['links_left_out'])}",
+            "Extractions not counted: "
+            f"{_n(absent['predating'])} whose coverage predates these "
+            f"counts; {_n(absent['line_range'])} that fell back to line "
+            "ranges (no records, so nothing derived); "
+            f"{_n(absent['empty_container'])} of an empty container (no "
+            "model call, no records)",
+            "Extractions counted whose side output does not list the rows "
+            "their coverage counts, so left out of the findings and "
+            f"outcomes below: {_n(links['unlisted'])}",
+            "Critic findings, in "
+            f"{_n(critique['extractions'])} extractions with a critique: on "
+            f"derived claims {_n(critique['derived_claims'])}; on added "
+            f"mentions' containers {_n(critique['added_containers'])}",
+            "As the assignment path's own checks take them, in "
+            f"{_n(admission['extractions'])} extractions they observed: "
+            "added mentions by observation outcome: "
+            f"{_listed(admission['added_mentions_by_outcome'])}; derived "
+            "claims by location outcome: "
+            f"{_listed(admission['derived_claims_by_outcome'])}",
+        ]
+    ]
+    for head, counts in (
+        (("Reason left out", "Links"), links["left_out_by_reason"]),
+        (
+            ("Finding category, derived claims", "Findings"),
+            critique["derived_claims_by_category"],
+        ),
+        (
+            ("Finding category, added mentions' containers", "Findings"),
+            critique["added_containers_by_category"],
+        ),
+    ):
+        if counts:
+            blocks.append(_table(head, counts.items(), numbers=(1,)))
+    return [
+        _Section(
+            "Container mentions and links derived in extraction", blocks, 3
+        )
+    ]
 
 
 def _quote_blocks(quotes: Mapping[str, Any]) -> list[Any]:
@@ -5329,6 +5722,45 @@ def _status_span(status: str) -> str:
     return f'<span class="{style}">{_e(status)}</span>'
 
 
+def _place_links_line(links: Mapping[str, Any]) -> str:
+    """A document's own counts of the place links its extraction derived
+    (`_place_links`), as its drill-down gives them."""
+    if "absent" in links:
+        why = {
+            "line_range": "it fell back to line ranges (no records, so "
+            "nothing derived)",
+            "empty_container": "it is an empty container's (no model call, "
+            "no records)",
+        }.get(links["absent"], "its coverage predates these counts")
+        return f"Container mentions and links derived: not counted, as {why}"
+    line = (
+        f"Container mentions added: {links['mentions_added']}; containment "
+        f"claims derived: {links['claims_derived']}; links a model claim "
+        f"already gave: {links['links_claimed']}; restated by a claim "
+        f"derived for an earlier link: {links['links_restated']}; left out: "
+        f"{links['links_left_out']}, by reason: "
+        f"{_listed(links['left_out_by_reason'])}"
+    )
+    if not links["listed"]:
+        line += "; its side output does not list the rows its coverage counts"
+    critique, admission = links["critique"], links["admission"]
+    if critique is not None:
+        line += (
+            "; critic findings on derived claims: "
+            f"{_listed(critique['derived_claims_by_category'])}; on added "
+            "mentions' containers: "
+            f"{_listed(critique['added_containers_by_category'])}"
+        )
+    if admission is not None:
+        line += (
+            "; added mentions by observation outcome: "
+            f"{_listed(admission['added_mentions_by_outcome'])}; derived "
+            "claims by location outcome: "
+            f"{_listed(admission['derived_claims_by_outcome'])}"
+        )
+    return line
+
+
 def _html_document(document: Mapping[str, Any]) -> str:
     stages = document["stages"]
     summary = (
@@ -5498,6 +5930,8 @@ def _html_document(document: Mapping[str, Any]) -> str:
                 f"{_listed(_by_count(notes['by_category']))}; notes set "
                 f"aside: {notes['set_aside']}"
             )
+    if document.get("place_links") is not None:
+        items.append(_place_links_line(document["place_links"]))
     if document["critique"] is not None:
         critique = document["critique"]
         items.append(

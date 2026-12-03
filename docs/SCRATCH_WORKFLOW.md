@@ -66,7 +66,7 @@ The main products have different meanings:
 | `extraction/rejects.json` | Rejected claim objects and their validation problems; present when there are rejects | Local inspection of extraction losses |
 | `extraction/gaps.ndjson` / `gaps.csv` | Relations the model could not express with the vocabulary | Vocabulary-gap inspection; these are not accepted graph claims |
 | `extraction/containers.json` | Audit of place-container evidence against the transcription, including retained and removed entries | Local inspection of containment evidence |
-| `extraction/place_links.json` | The container mentions and `part_of` claims derived from place records, by local ID and claim index, and each link left out with its reason; present when there are any | Local inspection of derived containment |
+| `extraction/place_links.json` | The container mentions and `part_of` claims derived from place records, by local ID and claim index, and each link left out with its reason; present when there are any | Local inspection of derived containment; the run report reads only the derived rows' local IDs and claim indices ([RUN_REPORT.md](RUN_REPORT.md)) |
 | `extraction/quotes.json` | Claims whose excerpts were not located in the transcription, with nearby text | Local citation inspection; the audit alone does not remove the claim |
 | `extraction/preparation.json` | The document's own statement about machine-assisted preparation and the passages it covers, when one was read | Local inspection of the sourcing-circumstance marker |
 
