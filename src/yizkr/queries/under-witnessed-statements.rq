@@ -1,17 +1,24 @@
 # Under-witnessed machine statements — the reappraisal QUEUE (ADR-0023), the
 # structural COMPLEMENT of the disagreement report. This is NOT a defect
 # report and NOT a contentiousness ranking: it lists machine-written
-# statements that entered with LOW SCRUTINY — a single stated-in source and
-# no curator statement beside them on the same subject+property — so a
-# reviewer can re-appraise them. It measures UNDER-WITNESSING, which can
-# invert true contentiousness (a crisp single-source read looks high-priority;
-# a corroborated coin-flip looks low), and it cannot see predicate-axis doubt.
-# Coexistence is a healthy resting state (ADR-0002): a well-witnessed or
-# curator-touched value is deliberately absent. Bulk-accepted writes are the
-# sharpest subset; that disposition lives in the reviewed CSV and MediaWiki
-# history (ADR-0023), not the graph. One row per statement: two same-value
-# statements that differ by a qualifier are two assertions (ADR-0002). A time
-# value carries its stated precision (display must never pad or narrow).
+# statements that entered with LOW SCRUTINY and that no person has acted on
+# — stated in a single artifact, at normal rank, and with no curator
+# statement of the same value beside them on the same subject+property — so
+# a reviewer can re-appraise them. It counts artifacts, not models, runs or
+# pages: a page fragment counts as the artifact it is part of, as in the
+# disagreement report, and a listed row names that artifact as ?source. A
+# curator's preferred or deprecated rank takes a statement out; a curator's
+# statement takes out only the machine statements of its own value, a time
+# only at the same precision, whatever their qualifiers. It measures
+# UNDER-WITNESSING, which can invert true contentiousness (a crisp
+# single-source read looks high-priority; a corroborated coin-flip looks
+# low), and it cannot see predicate-axis doubt. Coexistence is a healthy
+# resting state (ADR-0002): a well-witnessed or curator-touched value is
+# deliberately absent. Bulk-accepted writes are the sharpest subset; that
+# disposition lives in the reviewed CSV and MediaWiki history (ADR-0023),
+# not the graph. One row per statement: two same-value statements that
+# differ by a qualifier are two assertions (ADR-0002). A time value carries
+# its stated precision (display must never pad or narrow).
 # Scope it by adding a VALUES filter, e.g.
 # `VALUES ?prop { wd:{P:birth_name} wd:{P:married_name} }` for the name case.
 SELECT DISTINCT ?statement ?subject ?subjectLabel ?propertyLabel
@@ -23,23 +30,44 @@ WHERE {
   FILTER(LANG(?propertyLabel) = "en")
   ?subject ?p ?statement .
   ?statement ?ps ?value .
+  # no person has ranked it: a curator's preferred or deprecated rank is an
+  # act on this statement
+  ?statement wikibase:rank wikibase:NormalRank .
   # machine-written: this statement is derived from an extraction run
   ?statement prov:wasDerivedFrom/pr:{P:inferred_from_extraction_run} ?run .
-  # under-corroborated: exactly one distinct stated-in source (no agreeing
-  # second source has been added, cf. writer's additional-source path)
-  ?statement prov:wasDerivedFrom/pr:{P:stated_in} ?source .
+  # under-corroborated: stated in one artifact. A cited page fragment counts
+  # as the artifact it is part of, so two pages of one artifact, or a page
+  # and its artifact, are one source (no agreeing second source has been
+  # added, cf. writer's additional-source path)
+  ?statement prov:wasDerivedFrom/pr:{P:stated_in} ?cited .
+  OPTIONAL { ?cited wdt:{P:instance_of} wd:{Q:artifact_fragment} ;
+                    wdt:{P:part_of} ?whole . }
+  BIND(COALESCE(?whole, ?cited) AS ?source)
   FILTER NOT EXISTS {
-    ?statement prov:wasDerivedFrom/pr:{P:stated_in} ?source2 .
-    FILTER(?source2 != ?source)
+    ?statement prov:wasDerivedFrom/pr:{P:stated_in} ?otherCited .
+    OPTIONAL { ?otherCited wdt:{P:instance_of} wd:{Q:artifact_fragment} ;
+                           wdt:{P:part_of} ?otherWhole . }
+    FILTER(COALESCE(?otherWhole, ?otherCited) != ?source)
   }
-  # no curator sibling: a human write carries NO extraction-run reference
-  # (ADR-0003), so a curator statement on the same subject+property would
-  # count as a witness — its absence is what makes this one under-witnessed
+  # no curator statement of its value: a human write carries NO
+  # extraction-run reference (ADR-0003), so a statement without one on the
+  # same subject+property and of the same value has asserted that value; a
+  # time counts as the same value only at the same precision, and
+  # qualifiers are not compared
   FILTER NOT EXISTS {
     ?subject ?p ?curatorSt .
+    ?curatorSt ?ps ?value .
     FILTER(?curatorSt != ?statement)
     FILTER NOT EXISTS {
       ?curatorSt prov:wasDerivedFrom/pr:{P:inferred_from_extraction_run} ?anyRun .
+    }
+    FILTER NOT EXISTS {
+      ?prop wikibase:statementValue ?psvBoth .
+      ?statement ?psvBoth ?ownNode .
+      ?ownNode wikibase:timePrecision ?ownPrecision .
+      ?curatorSt ?psvBoth ?curatorNode .
+      ?curatorNode wikibase:timePrecision ?curatorPrecision .
+      FILTER(?curatorPrecision != ?ownPrecision)
     }
   }
   # stated precision for time values (a bare year is not 1 January)
