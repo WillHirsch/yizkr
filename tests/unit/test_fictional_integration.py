@@ -70,6 +70,8 @@ def spread(count: int) -> tuple:
 # grouping of it; nothing below depends on the groups' names.
 NAMES = group_names()
 FIRST, LAST = NAMES[0], NAMES[-1]
+# A declared measurement group, which only the --measure rule refuses.
+MEASURED = group_names(lane.MEASUREMENT_CASES)[0]
 
 
 def listed_partition() -> tuple[dict, ...]:
@@ -1735,8 +1737,8 @@ def test_down_of_a_selection_reports_it_and_removes_every_project(
         ("run", "--group", "undeclared"),
         ("down", "--group", "undeclared"),
         ("run", "--group", FIRST, "--group", FIRST),
-        ("run", "--measure", "--group", FIRST),
-        ("down", "--measure", "--group", FIRST),
+        ("run", "--measure", "--group", MEASURED),
+        ("down", "--measure", "--group", MEASURED),
         ("list", "--group", FIRST),
         ("list", "--json", "--group", FIRST),
         ("verify", "--group", FIRST),
