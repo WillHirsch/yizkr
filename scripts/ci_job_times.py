@@ -2,11 +2,20 @@
 
 CI's aggregate `fictional-integration` job runs this on the run's jobs, as
 `gh api repos/OWNER/REPO/actions/runs/RUN/jobs?filter=all` gives them with
-every attempt's, and adds the report to its job summary. The report gives
-each lane job's latest attempt and its time from start to end, and the
-time of the attempt `GITHUB_RUN_ATTEMPT` names from the start of its first
-job to the end of its last lane job. The times are reported, not checked:
-records it cannot read make it exit 1 having printed nothing.
+every attempt's, and adds the report to its job summary and its log.
+
+An attempt that re-runs only some jobs, as "Re-run failed jobs" or a re-run
+of one job does, lists each job it did not run again under its own attempt
+number, with that job's name, start and end. The report counts such a copy
+as the run of the earliest attempt that has a job of that name, start and
+end. It gives each lane job's latest run, with the attempt that ran it and
+its time from start to end. It gives the time of the attempt that
+`GITHUB_RUN_ATTEMPT` names over the jobs that attempt ran, from the start of
+the first to the end of the last lane job, and says how many of the lane
+jobs it ran when it did not run them all.
+
+The times are reported, not checked. Records it cannot read make it exit 1,
+with the reason on standard error and nothing on standard output.
 """
 
 from __future__ import annotations
@@ -29,48 +38,69 @@ def seconds(start: str, end: str) -> str:
     return f"{(moment(end) - moment(start)).total_seconds():.0f}"
 
 
+def is_lane(job: dict) -> bool:
+    return job["name"].startswith(LANE_PREFIX)
+
+
+def signature(job: dict) -> tuple[str, str, str]:
+    """A job record's name, start and end, which its copies share."""
+    return job["name"], job["started_at"], job["completed_at"]
+
+
 def report(jobs: list[dict], attempt: int) -> str:
-    """Markdown of each finished lane job's latest attempt and of the
-    attempt `attempt`, from the jobs' records."""
+    """Markdown of each finished lane job's latest run and of the jobs that
+    attempt `attempt` ran, from the jobs' records."""
     finished = [
         job for job in jobs if job["started_at"] and job["completed_at"]
     ]
-    latest: dict[str, dict] = {}
-    for job in finished:
+    # The attempt that ran each finished record: the earliest attempt with
+    # a record of its name, start and end, of which the others are copies.
+    first: dict[tuple, int] = {}
+    for job in sorted(finished, key=lambda job: job["run_attempt"]):
+        first.setdefault(signature(job), job["run_attempt"])
+    runs = [(first[signature(job)], job) for job in finished]
+    latest: dict[str, tuple[int, dict]] = {}
+    for ran_in, job in runs:
         known = latest.get(job["name"])
-        if known is None or job["run_attempt"] > known["run_attempt"]:
-            latest[job["name"]] = job
+        if known is None or ran_in > known[0]:
+            latest[job["name"]] = (ran_in, job)
     lanes = sorted(
-        (
-            job
-            for job in latest.values()
-            if job["name"].startswith(LANE_PREFIX)
-        ),
-        key=lambda job: job["name"],
+        (run for run in latest.values() if is_lane(run[1])),
+        key=lambda run: run[1]["name"],
     )
     lines = [
         "### Lane job times",
         "",
-        "Each lane job's latest attempt, from its start to its end by the "
-        "run's job timestamps.",
+        "Each lane job's latest run, by the attempt that ran it, from its "
+        "start to its end by the run's job timestamps. An attempt that "
+        "re-ran only some jobs lists the others again with their earlier "
+        "times; they count as the earlier attempts' runs.",
         "",
         "| Job | Attempt | Result | Seconds |",
         "| --- | ---: | --- | ---: |",
         *(
-            f"| {job['name']} | {job['run_attempt']} | {job['conclusion']} "
+            f"| {job['name']} | {ran_in} | {job['conclusion']} "
             f"| {seconds(job['started_at'], job['completed_at'])} |"
-            for job in lanes
+            for ran_in, job in lanes
         ),
         "",
     ]
-    this = [job for job in finished if job["run_attempt"] == attempt]
-    this_lanes = [job for job in this if job["name"].startswith(LANE_PREFIX)]
-    if this_lanes:
-        start = min((job["started_at"] for job in this), key=moment)
-        end = max((job["completed_at"] for job in this_lanes), key=moment)
+    ran = [job for ran_in, job in runs if ran_in == attempt]
+    ran_lanes = {job["name"]: job for job in ran if is_lane(job)}
+    if ran_lanes:
+        start = min((job["started_at"] for job in ran), key=moment)
+        end = max(
+            (job["completed_at"] for job in ran_lanes.values()), key=moment
+        )
+        some = (
+            f", which ran {len(ran_lanes)} of the {len(lanes)} lane jobs"
+            if len(ran_lanes) < len(lanes)
+            else ""
+        )
         lines.append(
-            f"Attempt {attempt}: {seconds(start, end)} s from the start of "
-            "its first job to the end of its last lane job."
+            f"Attempt {attempt}{some}: {seconds(start, end)} s from the "
+            "start of the first job it ran to the end of the last lane job "
+            "it ran."
         )
     else:
         lines.append(f"Attempt {attempt} ran no lane job.")

@@ -165,19 +165,21 @@ jobs:
           python3 scripts/fictional_integration.py verify --revision "$GITHUB_SHA" --output "$AGGREGATE" $stacks "$LANE_EVIDENCE"/*
       - name: Report the lane jobs' times
         if: always()
-        # Each lane job's latest attempt, and this attempt's time from its
-        # first job's start to its last lane job's end, by the run's job
-        # timestamps. Reported only: a failure to read them leaves the
-        # verdict as it is.
+        # Each lane job's latest run, by the attempt that ran it, and the
+        # time of the jobs this attempt ran, from the first one's start to
+        # the last lane job's end, by the run's job timestamps; a job that a
+        # re-run carries over counts as the earlier attempt's. The report
+        # goes to the job summary and to this step's log. Reported only: a
+        # failure to read the timestamps leaves the verdict as it is.
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           jobs="$RUNNER_TEMP/jobs.json"
           if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" > "$jobs" &&
             python3 scripts/ci_job_times.py "$jobs" > "$RUNNER_TEMP/times.md"; then
-            cat "$RUNNER_TEMP/times.md" >> "$GITHUB_STEP_SUMMARY"
+            tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/times.md"
           else
-            printf '%s\n' "### Lane job times" "" "The run's job timestamps could not be read." >> "$GITHUB_STEP_SUMMARY"
+            printf '%s\n' "### Lane job times" "" "The run's job timestamps could not be read." | tee -a "$GITHUB_STEP_SUMMARY"
           fi
       - uses: actions/upload-artifact@v7
         if: always()

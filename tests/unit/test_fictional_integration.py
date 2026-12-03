@@ -2852,3 +2852,6 @@ def test_the_job_times_report_never_changes_the_aggregates_verdict(
     # The lane job's 540 s and the attempt's 725 s, when they could be read.
     shown = {seconds for seconds in ("540", "725") if seconds in report}
     assert shown == ({"540", "725"} if readable else set())
+    # The step's log shows the same report.
+    assert step.closed()
+    assert report in step.text()

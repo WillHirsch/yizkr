@@ -1292,7 +1292,8 @@ def execute(
     wait: float = 0,
 ) -> None:
     """Run or recover the groups of `cases` that `select` names, or every
-    one when it names none. The other groups of `cases`, and the groups of
+    one when `select` is None; an empty `select` is refused before any
+    Docker command. The other groups of `cases`, and the groups of
     `recover` that `cases` lacks, are torn down too, before a run and by
     `down`, but are neither run nor reported. `invocation` names the run in
     its evidence.
