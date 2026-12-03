@@ -1,4 +1,4 @@
-# GEDCOM adaptation (ADR-0021)
+# GEDCOM adaptation
 
 GEDCOM exports use a deterministic adapter, not transcription or model extraction. The adapter preserves what the export asserts in the ordinary `ClaimBatch` and entity-manifest format, with diagnostics for unsupported material. The [ingestion contract](INGESTION_CONTRACT.md) governs attribution and identity; [MODELING](MODELING.md) defines the resulting graph semantics. Deterministic conversion does not establish historical truth, confirm identities or authorize retained writes.
 
@@ -52,9 +52,9 @@ No `OBJE` reference triggers a download. Acquiring remote bytes requires explici
 
 ## Dates and evidence
 
-Supported repeated events and details each contribute their own claims. The adapter preserves conflicting values and source-stated uncertainty: `ABT`/`EST`/`CAL` give `circa`; `BEF` and `AFT` give bounds; `BET … AND …` gives a range; absent month/day reduces precision. Residence and occupation periods become start/end qualifiers; union events carry their own dates. A partner's death does not infer the union's end. An unparseable date warns and supplies no guessed date. Any date before the common era or in an unsupported calendar refuses the whole file; Gregorian markers are accepted. See [date policy](LIFE_EVENTS.md#dates-and-bounds-adr-0034).
+Supported repeated events and details each contribute their own claims. The adapter preserves conflicting values and source-stated uncertainty: `ABT`/`EST`/`CAL` give `circa`; `BEF` and `AFT` give bounds; `BET … AND …` gives a range; absent month/day reduces precision. Residence and occupation periods become start/end qualifiers; union events carry their own dates. A partner's death does not infer the union's end. An unparseable date warns and supplies no guessed date. Any date before the common era or in an unsupported calendar refuses the whole file; Gregorian markers are accepted. See [date policy](LIFE_EVENTS.md#dates-and-bounds).
 
-Birth and death facts are statements on people. `DEAT Y` can supply an unknown-valued `date_of_death`; a bare event, citation, note or cause alone does not establish death. An unknown or unreadable date alone does not become an unknown-valued death claim. Burial follows the corresponding evidence guards, with unknown `burial_place` when a stated burial supplies no place. These distinctions matter to possibly-living privacy; see [births and deaths](LIFE_EVENTS.md#birth-and-death-assertions-adr-0040).
+Birth and death facts are statements on people. `DEAT Y` can supply an unknown-valued `date_of_death`; a bare event, citation, note or cause alone does not establish death. An unknown or unreadable date alone does not become an unknown-valued death claim. Burial follows the corresponding evidence guards, with unknown `burial_place` when a stated burial supplies no place. These distinctions matter to possibly-living privacy; see [births and deaths](LIFE_EVENTS.md#birth-and-death-assertions).
 
 ## Unions and parentage
 
@@ -64,7 +64,7 @@ A positively asserted `MARR` makes a marriage. A positively asserted `DIV` or `A
 
 MARR records of the same ceremony kind group into one wedding; supported `TYPE` values distinguish civil, religious and generic weddings. Unknown TYPE values are counted and join the generic kind. DIV records group into one divorce and ANUL records into one annulment. Each record's dates and places remain separate sourced claims, including conflicting readings. An undated positive divorce remains an undated event and is counted. On MARR, `FROM … TO …` dates the wedding by the FROM and an unspecified ending event by the TO; on DIV/ANUL it supplies the event's own start/end dates. A partner's DEAT never supplies a stated union end.
 
-Family citations support the couple's claims. Citations under MARR/DIV/ANUL support that event's facts and the union's link to it; excerpts retain the relevant family, partner and event lines. [Union modeling](LIFE_EVENTS.md#unions-and-their-events-adr-0036) distinguishes these source assertions from view-level death-bound derivations. `PEDI`, `_FREL`, `_MREL` and `ADOP` parentage mapping and `DEAT.AGE` remain unsupported and counted, even though the general model supports relevant assertions. `HEAD.LANG` determines excerpt/name language where recognized; otherwise it is `und`.
+Family citations support the couple's claims. Citations under MARR/DIV/ANUL support that event's facts and the union's link to it; excerpts retain the relevant family, partner and event lines. [Union modeling](LIFE_EVENTS.md#unions-and-their-events) distinguishes these source assertions from view-level death-bound derivations. `PEDI`, `_FREL`, `_MREL` and `ADOP` parentage mapping and `DEAT.AGE` remain unsupported and counted, even though the general model supports relevant assertions. `HEAD.LANG` determines excerpt/name language where recognized; otherwise it is `und`.
 
 ## Unsupported material and limits
 

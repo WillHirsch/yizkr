@@ -184,7 +184,7 @@ The current code has byte-addressed media, located source references, derivation
 | Work | Implementing tasks |
 | --- | --- |
 | Shared source-part/placement consumers and compatibility media bindings | Implemented; [current boundaries](ARCHITECTURE.md#shared-source-consumers) |
-| Shared semantic subject validation | Implemented; [one subject policy for extraction and writing](ARTIFACTS.md#claims-about-artifacts-adr-0039) |
+| Shared semantic subject validation | Implemented; [one subject policy for extraction and writing](ARTIFACTS.md#claims-about-artifacts) |
 | Matching-policy detail/calibration of the one proposal mechanism | [#66](https://github.com/WillHirsch/yizkr/issues/66) |
 | [One identity-proposal mechanism for every increment](MENTIONS_AND_MATCHING.md#one-proposal-mechanism-for-every-increment) | Proposals from the clustering result and their origin: implemented, [derivation, origin and limits](IDENTITY_REVIEW.md#proposals-from-clustering); verdicts by write policy and the matcher's role [#906](https://github.com/WillHirsch/yizkr/issues/906); fixed points and disagreement counts [#944](https://github.com/WillHirsch/yizkr/issues/944) |
 | Item creation intents, instance-qualified receipts and interrupted creation recovery | Implemented; [recovery boundaries](ARCHITECTURE.md#item-creation-and-interrupted-write-recovery) |

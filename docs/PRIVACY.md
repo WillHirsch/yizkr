@@ -1,4 +1,4 @@
-# Runtime privacy and the non-privileged export (ADR-0020)
+# Runtime privacy and the non-privileged export
 
 Archive data and exploration remain private by default. Retaining an assertion, displaying a death or passing a filter grants no publication permission. The [contract](CONTRACT.md#human-authority-and-privacy) governs disclosure; the existing non-privileged export is a filtered view, not a public-safe archive. Text on a retained item can still name a living relative.
 
@@ -30,7 +30,7 @@ Source-stated unknown death and burial values are distinct from missing or unrea
 
 For curator-made vital events, principal identity must be unique across the event's principal-marked statements, including deprecated ones. A conflicting deprecated principal can therefore prevent release. A qualifying participation must be nondeprecated and carry no role other than principal; once another statement identifies that same principal, a roleless duplicate can qualify. Birth reading permits nondeprecated participation, while death reading uses the relevant best participant rank. A dated birth event supplies its principal's birth; an ambiguous event can add restrictions to participants who already have birth evidence but cannot manufacture a new release. An event with no identified principal releases nobody on that basis.
 
-The same-source widowhood concern is a disclosure constraint, not a reason to erase historical assertions or reject every such batch. [Union review](LIFE_EVENTS.md#unions-and-their-events-adr-0036) explains the advisory and legitimate successive-marriage cases. Direct death properties, union ends and curator events have different checks; do not generalize one route's safeguards to the others.
+The same-source widowhood concern is a disclosure constraint, not a reason to erase historical assertions or reject every such batch. [Union review](LIFE_EVENTS.md#unions-and-their-events) explains the advisory and legitimate successive-marriage cases. Direct death properties, union ends and curator events have different checks; do not generalize one route's safeguards to the others.
 
 ## Selecting people is a separate operation
 
@@ -73,7 +73,7 @@ flowchart TD
 
 Event/group exclusions are computed repeatedly until no further items are excluded. They distinguish privacy-protected items from items excluded merely for missing typing: a link to an untyped place need not remove a whole event, although its statement is removed. Normal/preferred human items are not ordinary events for this propagation unless also typed as family; unions are not ordinary events either. These distinctions make “every event touching any excluded item is removed” an inaccurate description.
 
-The source-text filter removes another document's reference/excerpt from a document-subject assertion about held media or an artifact contained by that source. If separate retained evidentiary support remains, the statement can remain. If only process provenance remains, or a text-valued qualifier prevents separating the container's words, the whole statement is removed. Claims about unheld document mentions follow their source's ordinary rules. [Artifact claims](ARTIFACTS.md#claims-about-artifacts-adr-0039) defines the relevant subject forms.
+The source-text filter removes another document's reference/excerpt from a document-subject assertion about held media or an artifact contained by that source. If separate retained evidentiary support remains, the statement can remain. If only process provenance remains, or a text-valued qualifier prevents separating the container's words, the whole statement is removed. Claims about unheld document mentions follow their source's ordinary rules. [Artifact claims](ARTIFACTS.md#claims-about-artifacts) defines the relevant subject forms.
 
 Retained labels, aliases, descriptions, names, claim text and reference excerpts are not screened for mentions of living people. Removing item links and captions does not make the remaining text public-safe. The filter also does not prove that source assertions or entity assignments are correct.
 

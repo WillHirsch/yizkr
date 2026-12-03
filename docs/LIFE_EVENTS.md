@@ -2,11 +2,11 @@
 
 This guide describes current historical assertions and derived views. The [contract](CONTRACT.md) governs source fidelity, disagreement and human authority. A source assertion, a computed bound and permission to disclose a person are separate products. [Mention records](MENTIONS_AND_MATCHING.md) describe how the source names an entity; [GEDCOM](GEDCOM.md) describes deterministic tag adaptation.
 
-## Dates and bounds (ADR-0034)
+## Dates and bounds
 
 The claim schema supports dates from 1 CE in the proleptic Gregorian calendar, at day, month, year, decade or century precision. Missing month/day fields reduce precision; explicit precision must agree with supplied fields. A decade is represented by its first year. A century starts at year 1 of its hundred: the 19th century is 1801–1900, represented in a claim as 1801. “The 1800s”, meaning 1800–1899, is a range, not that century. Claim values have no millennium precision.
 
-Preserve source precision, explicit bounds and `circa`; do not narrow a range to make an exact date or round an ambiguous reading to hide machine uncertainty. `TimeValue` represents one date, so an unresolved choice between interpretations cannot be committed as though resolved. [Machine judgment](EXTRACTION.md#machine-uncertainty-and-judgment-adr-0023) is separate from the source's own vagueness.
+Preserve source precision, explicit bounds and `circa`; do not narrow a range to make an exact date or round an ambiguous reading to hide machine uncertainty. `TimeValue` represents one date, so an unresolved choice between interpretations cannot be committed as though resolved. [Machine judgment](EXTRACTION.md#machine-uncertainty-and-judgment) is separate from the source's own vagueness.
 
 | What is dated | Date and bounds |
 | --- | --- |
@@ -37,7 +37,7 @@ Years before 1 CE and non-Gregorian calendars are unsupported. They are not conv
 
 The site's formatter understands curator-entered century values using Wikibase's 1-based century count: 1801 and 1900 at century precision both display as the 19th century. It can display millennia and coarser values too. That display support does not extend the claim schema or establish equivalent precision support in every derived-date consumer.
 
-## Birth and death assertions (ADR-0040)
+## Birth and death assertions
 
 Extraction and GEDCOM put birth/death facts on the person rather than creating vital-event entities. A birth supplies `date_of_birth` and `place_of_birth` as stated. A death can supply `date_of_death`, `place_of_death`, verbatim original-language `cause_of_death`, and `age_at_death` as a verbatim string statement. Redundant source assertions remain evidence: age is not recomputed from birth and death dates.
 
@@ -55,7 +55,7 @@ Unknown-value claims need an excerpt supporting the assertion. An unknown death 
 
 The widow-marker case is different: where the source names the late spouse, it supplies the survivor's `civil_status = widowed` and the union's stated end by that partner's death, without also creating a death statement from the marker. Derived bounds use those assertions as described below.
 
-## Unions and their events (ADR-0036)
+## Unions and their events
 
 A `partnership` represents a couple without a source-stated marriage; `marriage` is its subclass. Neither is an event. The couple participate with roles `partner` or `spouse`. A source-stated civil status is a person's own state: `unmarried`, `married`, `widowed` or `divorced`, dated only as the source dates it. It names no partner and creates no union by itself.
 
@@ -97,9 +97,9 @@ The shared derivation feeds the site, disagreement comparison, clustering and gr
 
 The `spouse` property remains readable for existing data but is retired for new extraction/writer claims. Its existing start/end qualifiers date the marriage period; its `point_in_time` is an observation, not a wedding date. Reconciliation, disagreement and query consumers still read this representation. The kinship query does not derive spouse links from union participants. The raw person-timeline query reads direct participation and legacy spouse qualifiers; the site separately augments union endings using end-event `point_in_time`, without reading their start/end date claims or generally traversing weddings onto both partners' timelines. A represented event is not a promise that every view displays it.
 
-## Kinship, roles and other life assertions (ADR-0014)
+## Kinship, roles and other life assertions
 
-Primitive source assertions use `father`, `mother`, `child` and `sibling`. Stated siblinghood can coexist with relationships computed through shared parents; derived paths do not become extra source assertions. Sex follows source wording or grammar, never a guess from a given name. [Appellations and perspective](MENTIONS_AND_MATCHING.md#address-forms-and-perspective-adr-0018) distinguish address forms from historical relationships.
+Primitive source assertions use `father`, `mother`, `child` and `sibling`. Stated siblinghood can coexist with relationships computed through shared parents; derived paths do not become extra source assertions. Sex follows source wording or grammar, never a guess from a given name. [Appellations and perspective](MENTIONS_AND_MATCHING.md#address-forms-and-perspective) distinguish address forms from historical relationships.
 
 When a compound term cannot be faithfully decomposed into known primitives, `relative` carries the source's verbatim `kinship_type`: the referent is the subject and the viewpoint person is the value. Do not invent intermediate relatives or narrow an ambiguous aunt to blood or marriage. Controlled `kinship_class`, `side`, `degree` and `removes` retain only distinctions the source term supports. Classes cover parent/child, sibling, grandparent/grandchild, aunt-or-uncle/niece-or-nephew, cousin, in-law, step and unspecified-relative forms. A first cousin has degree 1; a non-cousin term without “great-” has degree 0.
 
@@ -113,4 +113,4 @@ Deportation, imprisonment and release are event kinds, alongside migration and m
 
 Residence is a separately sourced person-to-place assertion. A form's address belongs to the person its field describes, not everyone mentioned. The current extraction prompt also permits a dependent's residence inferred from a relative's address with lowered confidence; that is a machine interpretation for review, not an explicit source-stated address. Shared residence and time can support co-residence inference, but there is no dedicated overlap query/view. It does not establish asymmetric hospitality: `gave_refuge_to` records separately stated sheltering. Computed co-residence is not a stored edge or a delivered general household-inference service.
 
-Implementation: [claim validation](../src/yizkr/claims.py), [date domain](../src/yizkr/core/dates.py), [derived death bounds](../src/yizkr/died_by.py), [vocabulary](../src/yizkr/model/manifest.yaml), [query library](../src/yizkr/queries/README.md) and [GEDCOM adapter](../src/yizkr/pipeline/gedcom.py). [Current privacy controls](MODELING.md#living-persons-and-privacy-see-adr-0020) remain separate from these historical meanings.
+Implementation: [claim validation](../src/yizkr/claims.py), [date domain](../src/yizkr/core/dates.py), [derived death bounds](../src/yizkr/died_by.py), [vocabulary](../src/yizkr/model/manifest.yaml), [query library](../src/yizkr/queries/README.md) and [GEDCOM adapter](../src/yizkr/pipeline/gedcom.py). [Current privacy controls](MODELING.md#living-persons-and-privacy) remain separate from these historical meanings.
