@@ -565,7 +565,6 @@ def _assert_correction_impact(client, fixture, first, later, confirmed):
 def test_reviewed_writes_keep_exact_shared_support_and_assignment_roles(
     fictional_client, tmp_path
 ):
-    pytest.fail("temporary failure for the failing-run evidence")
     from yizkr.pipeline.assignment_writes import apply_reviewed_claims
 
     client = fictional_client
