@@ -112,11 +112,11 @@ import math
 import shutil
 import sys
 import uuid
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from yizkr.claims import ArtifactRef, ClaimBatch
 from yizkr.core.corpus import MISSING_LIST, ExclusionConfigError
@@ -135,6 +135,11 @@ from yizkr.pipeline.document_state import (
     _unreadable_critique,
     route_transcription,
     set_aside_reason,
+)
+from yizkr.pipeline.interpretation_contexts import (
+    ImageReadings,
+    InterpretationContexts,
+    saved_image_readings,
 )
 from yizkr.pipeline.reading_checks import document_route
 from yizkr.pipeline.rundir import (
@@ -164,6 +169,9 @@ from yizkr.pipeline.stage_planning import (
 from yizkr.pipeline.stages import content_hash
 from yizkr.pipeline.transcribe import ImageReading, Transcription
 from yizkr.pipeline.transcription_record import BLANK, NOT_A_DOCUMENT_PAGE
+
+if TYPE_CHECKING:
+    from yizkr.pipeline.container_sources import ContainerSources
 
 # the corpus stage whose adjudication calls the estimate counts
 CLUSTERING = "clustering"
@@ -639,6 +647,14 @@ class Estimator(ScratchDriver):
         self._tally = _Tally(self._asked)
         self._context_made: dict[str, _Made] = {}
         self._context_images: dict[str, dict[str, Transcription]] = {}
+        # a context reads the image readings counted with its container's
+        # transcription before the ones the container's directory keeps
+        self.interpretation = InterpretationContexts(
+            self.containers,
+            _counted_first(
+                self._context_images, saved_image_readings(self.reading_checks)
+            ),
+        )
         self._reading_pages = False
 
     def run(self) -> int:
@@ -742,14 +758,8 @@ class Estimator(ScratchDriver):
         try:
             # Context-dependent owners need every matching parent reading
             # before their extraction keys can be known, including canaries.
-            parents = {
-                parent.sha1: parent
-                for group in self._interpretation_parents.values()
-                for parent in group
-            }
             if self._within("transcription"):
-                for owner in sorted(parents):
-                    parent = parents[owner]
+                for parent in self.interpretation.every_parent():
                     self._require_processing_dependencies(
                         parent,
                         "transcription",
@@ -761,9 +771,9 @@ class Estimator(ScratchDriver):
                     outcome = self._transcription(
                         parent, self._fresh(parent), _Made()
                     )
-                    self._context_made[owner] = outcome
+                    self._context_made[parent.sha1] = outcome
                     if outcome.view is not None and not outcome.fails:
-                        self._interpretation_readings[owner] = outcome.view
+                        self.interpretation.record(parent, outcome.view)
             made = {doc: self._count(doc) for doc in taken}
             # an excerpt's stage left to make starts its role's engine
             # client too, as the run starts it
@@ -1081,7 +1091,7 @@ class Estimator(ScratchDriver):
         made = _Made(tally=self._tally)
         keyed = self._keyed["extract"]
         extractor = _Extractor(self._llm("extract", doc), keyed, made.tally)
-        extractor.context = self._interpretation_contexts.get(doc.sha1)
+        extractor.context = self.interpretation.context(doc)
         try:
             # read as the driver reads it, within the stage
             extractor.pointer = doc.pointed()
@@ -1147,14 +1157,9 @@ class Estimator(ScratchDriver):
                 self._llm("critique", doc),
                 before.view,
                 transcribed.view,
-                context=self._interpretation_contexts.get(doc.sha1),
+                context=self.interpretation.context(doc),
             )
         return made
-
-    def _interpretation_images(self, parent, sources):
-        if parent.sha1 in self._context_images:
-            return self._context_images[parent.sha1]
-        return super()._interpretation_images(parent, sources)
 
     def _estimate_interpretation_context(self, doc, transcription) -> bool:
         """Future model answers leave context-dependent keys unknown."""
@@ -1162,13 +1167,11 @@ class Estimator(ScratchDriver):
             (made := self._context_made.get(parent.sha1)) is not None
             and made.view is None
             and not made.fails
-            for parent in self._interpretation_parents.get(doc.sha1, ())
+            for parent in self.interpretation.parents(doc)
         ):
             return True
         if transcription is not None:
-            self._interpretation_contexts[doc.sha1] = (
-                self._interpretation_context(doc, transcription)
-            )
+            self.interpretation.build(doc, transcription)
         return False
 
     def _batch_changed(self, doc: DocumentRun, batch: ClaimBatch) -> bool:
@@ -1524,6 +1527,24 @@ def _finished(rundir: RunDir) -> dict[tuple[str, str], int]:
             if pair in done:
                 finished[pair] = count
     return finished
+
+
+def _counted_first(
+    counted: Mapping[str, Mapping[str, Transcription]], saved: ImageReadings
+) -> ImageReadings:
+    """A container's image readings: those counted with its transcription
+    (`Estimator._transcription`), when it was counted, whose temporary
+    preparation is closed by the time a context is built, and the ones
+    its directory keeps otherwise (`saved`)."""
+
+    def images(
+        parent: DocumentRun, sources: ContainerSources
+    ) -> Mapping[str, Transcription]:
+        if parent.sha1 in counted:
+            return counted[parent.sha1]
+        return saved(parent, sources)
+
+    return images
 
 
 def _may_be_excerpt(image: ImageReading) -> bool:

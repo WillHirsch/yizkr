@@ -34,7 +34,7 @@ Before any source processing, the driver checks the explicit exclusion policy an
 
 A scratch invocation keeps its declared settings. It may reuse valid products, resume unfinished work, or continue past a completed document barrier under the documented code-change rules. Changed source bytes or missing state/derivation records cause the affected directory to be set aside before fresh processing. Malformed or unreadable state instead fails the document and remains untouched for recovery. Original files remain available for inspection. Reset and write-side operations refuse a retained target.
 
-Implementation: [scratch driver](scratch.py), [preflight checks](preflight.py), [container preparation and inventory publication](container_lifecycle.py), [slide-vision selection](slide_vision.py), [saved-reading checks, source location and excerpt discovery](reading_checks.py), [document state and discovery](document_state.py), [run resources](run_resources.py), [stage planning](stage_planning.py), [scratch writer](scratchwrite.py), [a document's registration at its write](write_registration.py).
+Implementation: [scratch driver](scratch.py), [preflight checks](preflight.py), [container preparation and inventory publication](container_lifecycle.py), [slide-vision selection](slide_vision.py), [saved-reading checks, source location and excerpt discovery](reading_checks.py), [interpretation contexts: parent index, completed container readings and publication](interpretation_contexts.py), [document state and discovery](document_state.py), [run resources](run_resources.py), [stage planning](stage_planning.py), [scratch writer](scratchwrite.py), [a document's registration at its write](write_registration.py).
 
 ## Document preparation and products
 

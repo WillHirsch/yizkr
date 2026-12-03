@@ -197,6 +197,10 @@ from yizkr.pipeline.document_state import (
     set_aside_reason,
     validate_source_owners,
 )
+from yizkr.pipeline.interpretation_contexts import (
+    InterpretationContexts,
+    saved_image_readings,
+)
 from yizkr.pipeline.preflight import Preflight
 from yizkr.pipeline.reading_checks import (
     ExcerptDiscovery,
@@ -880,6 +884,13 @@ class ScratchDriver:
         # invocation (_invocation)
         self.reading_checks = ReadingChecks(self.containers, self.slide_vision)
         self.excerpts = ExcerptDiscovery(self.reading_checks, run_dir)
+        # the containers that place each image as a page, indexed anew with
+        # each discovery (documents), their readings completed since and
+        # each image's interpretation context, built from those readings and
+        # the image readings the containers' directories keep
+        self.interpretation = InterpretationContexts(
+            self.containers, saved_image_readings(self.reading_checks)
+        )
         self.cache_dir = cache_dir
         self.refresh = tuple(sorted(set(refresh)))
         self.epochs = dict(epochs or {})
@@ -923,13 +934,6 @@ class ScratchDriver:
         # product is published. Later edits cannot relabel an old computation
         # as having used the newly changed resources or configuration.
         self._view_dependencies: dict[tuple[Path, str], ViewInspection] = {}
-        # Frozen from every admitted current container before reading begins.
-        # Discovery of excerpt readings must not choose their context scope.
-        self._interpretation_parents: dict[str, tuple[DocumentRun, ...]] = {}
-        self._interpretation_contexts: dict[str, Any] = {}
-        self._interpretation_readings: dict[str, Any] = {}
-        self._interpretation_pending: set[str] = set()
-        self._interpretation_failed: set[str] = set()
         self.resources = RunResources(
             cache_dir, refresh=self.refresh, epochs=self.epochs
         )
@@ -1311,17 +1315,21 @@ class ScratchDriver:
         with the state the document reached saved where it can be. A view
         the stage made under a refresh is recorded as refreshed only once
         the stage has ended with its view and the document's state
-        saved."""
+        saved, and so is a transcription's reading, which the contexts of
+        the images the document places are built from: the reading is
+        dropped as the stage begins, so a document whose transcription is
+        held, cancelled or fails, or whose state is not saved, has none."""
         self.log(f"{stage:13} {doc.source.name}")
         self._refreshing = []
+        reading = stage == "transcription"
+        if reading:
+            self.interpretation.drop(doc)
         try:
             self._run_stage_of(doc, stage)
         except DispatchStopped as exc:
             self.log(f"  {doc.source.name}: {exc}")
             return _HELD
         except RunCancelled:
-            if stage == "transcription":
-                self._interpretation_readings.pop(doc.sha1, None)
             doc.state.status = PAUSED
             self._save(doc)
             if self.cancellation.is_set():
@@ -1330,8 +1338,6 @@ class ScratchDriver:
         except WorkerShutdownTimeout:
             raise
         except Exception as exc:
-            if stage == "transcription":
-                self._interpretation_readings.pop(doc.sha1, None)
             self._fail(doc, _why(exc))
             return _FAILED_HERE
         except BaseException:
@@ -1341,14 +1347,12 @@ class ScratchDriver:
             raise
         unsaved = self._save(doc)
         if unsaved is not None:
-            if stage == "transcription":
-                self._interpretation_readings.pop(doc.sha1, None)
             self._fail(doc, unsaved, save=False)
             return _FAILED_HERE
         self._record_refreshes()
-        if stage == "transcription":
-            self._interpretation_readings[doc.sha1] = self._views.get(
-                (doc.sha1, doc.transcription.name)
+        if reading:
+            self.interpretation.record(
+                doc, self._views.get((doc.sha1, doc.transcription.name))
             )
         return _ENDED_HERE
 
@@ -1498,12 +1502,7 @@ class ScratchDriver:
                 if id(doc) in behind:
                     continue
                 behind.add(id(doc))
-                if stage == "extraction" and any(
-                    parent.sha1 in pending_readings
-                    for parent in self._interpretation_parents.get(
-                        doc.sha1, ()
-                    )
-                ):
+                if self.interpretation.waits(doc, stage, pending_readings):
                     # Let the ordinary parent pairs handle their own control,
                     # arrival and failure events. Never nest provider dispatch
                     # inside the dependent extraction (including its canary).
@@ -2010,108 +2009,7 @@ class ScratchDriver:
 
     def _check_container_owners(self, docs: Sequence[DocumentRun]) -> None:
         validate_source_owners(docs, self.containers.container_preparation)
-        self._index_interpretation_parents(docs)
-
-    def _index_interpretation_parents(
-        self, docs: Sequence[DocumentRun]
-    ) -> None:
-        from yizkr.pipeline.container_sources import image_page_source
-
-        parents: dict[str, dict[str, DocumentRun]] = {}
-        seen = set()
-        for doc in docs:
-            if doc.unreadable is not None or doc.sha1 in seen:
-                continue
-            seen.add(doc.sha1)
-            try:
-                projection = self.containers.container_sources(doc)
-            except Exception:
-                # A preparation failure supplies no verified correspondence.
-                continue
-            if projection is None:
-                continue
-            for body in projection.inventory.parts:
-                if body.kind != "page_body":
-                    continue
-                located = image_page_source(projection, body)
-                if located is not None:
-                    source, _part, _placement = located
-                    parents.setdefault(source.owner.sha1, {})[doc.sha1] = doc
-        self._interpretation_parents = {
-            owner: tuple(values[key] for key in sorted(values))
-            for owner, values in parents.items()
-        }
-        self._interpretation_contexts = {}
-        self._interpretation_readings = {}
-
-    def _interpretation_context(self, doc: DocumentRun, transcription):
-        """Build interpretation inputs from completed readings only."""
-        parents = self._interpretation_parents.get(doc.sha1, ())
-        if not parents:
-            return None
-        from yizkr.pipeline.interpretation_context import (
-            ContainerReadings,
-            ContextGap,
-            build_interpretation_context,
-        )
-
-        containers, unavailable = [], []
-        for parent in parents:
-            try:
-                sources = self.containers.container_sources(parent)
-            except Exception:
-                sources = None
-            if sources is None:
-                unavailable.append(
-                    ContextGap(
-                        container=ArtifactRef(sha1=parent.sha1),
-                        reason="container preparation unavailable",
-                    )
-                )
-                continue
-            reading = self._interpretation_readings.get(parent.sha1)
-            images = (
-                self._interpretation_images(parent, sources)
-                if reading is not None
-                else {}
-            )
-            containers.append(ContainerReadings(sources, reading, images))
-        context = build_interpretation_context(transcription, containers)
-        return context.model_copy(
-            update={"gaps": (*context.gaps, *unavailable)}
-        )
-
-    def _interpretation_images(self, parent: DocumentRun, sources):
-        from yizkr.pipeline.transcribe import Transcription
-
-        images = {}
-        for owner, source in sources.sources.items():
-            if (
-                source.readable
-                and source.reading_path is not None
-                and self.reading_checks.image_failure(parent, owner) is None
-            ):
-                # Unreadable products remain explicit gaps in the builder.
-                with contextlib.suppress(OSError, ValueError):
-                    images[owner] = Transcription.model_validate_json(
-                        (parent.dir / source.reading_path).read_bytes()
-                    )
-        return images
-
-    def _prepare_interpretation_context(self, doc: DocumentRun, transcription):
-        """Publish the separate current input before any downstream reuse."""
-        context = self._interpretation_context(doc, transcription)
-        self._interpretation_contexts[doc.sha1] = context
-        path = doc.interpretation_context
-        if context is None:
-            if path.exists():
-                path.unlink()
-                doc.derivations.forget(path)
-        else:
-            data = context.model_dump(mode="json")
-            _write_view(path, json.dumps(data, indent=2, sort_keys=True))
-            doc.derivations.set_content(path.name, content_hash(data))
-        return context
+        self.interpretation.index(docs)
 
     def _gather_embedded(self) -> None:
         """Give the never-ingest list the SHA-1s of the images its globs
@@ -2397,11 +2295,9 @@ class ScratchDriver:
         role, stage = doc.views[view]
         recorded = doc.derivations._load()
         inputs = doc.derivations._inputs(view)
-        if (
-            stage in {"extraction", "critique"}
-            and doc.sha1 in self._interpretation_contexts
-        ):
-            context = self._interpretation_contexts[doc.sha1]
+        built = self.interpretation.built(doc)
+        if stage in {"extraction", "critique"} and built:
+            context = self.interpretation.context(doc)
             if context is None:
                 inputs.pop(doc.interpretation_context.name, None)
             else:
@@ -2792,7 +2688,7 @@ class ScratchDriver:
                     concurrency=self.chunk_concurrency,
                     read_preparation=True,
                     pointer=pointer,
-                    context=self._interpretation_contexts.get(doc.sha1),
+                    context=self.interpretation.context(doc),
                 ),
                 None
                 if pointer is None
@@ -2851,8 +2747,12 @@ class ScratchDriver:
 
     def _critique(self, doc: DocumentRun, batch: ClaimBatch) -> None:
         """The batch's critique view (ADR-0013), reused when it stands
-        (`_reused_view`) and made otherwise, then recorded."""
-        self._prepare_interpretation_context(doc, self._transcription(doc))
+        (`_reused_view`) and made otherwise, then recorded. The document's
+        interpretation context is built and published first, so reuse is
+        decided against it."""
+        self.interpretation.publish(
+            doc, self.interpretation.build(doc, self._transcription(doc))
+        )
         if (
             self._reused_view(
                 doc, doc.critique, _findings, recheck=_unreadable_critique
@@ -2909,7 +2809,7 @@ class ScratchDriver:
                 text_stages.CritiqueRequest(
                     batch=batch,
                     transcription=transcription,
-                    context=self._interpretation_contexts.get(doc.sha1),
+                    context=self.interpretation.context(doc),
                 ),
                 self._llm("critique", doc),
             )
@@ -2982,18 +2882,15 @@ class ScratchDriver:
 
         A view that stands is reused; a changed batch invalidates its
         downstream critique and gap products. The caller schedules critique
-        separately, after a complete batch is available.
+        separately, after a complete batch is available. A batch made from
+        the transcription has the document's interpretation context built
+        and published first, so reuse is decided against it.
         """
-        if any(
-            parent.sha1 in self._interpretation_pending
-            for parent in self._interpretation_parents.get(doc.sha1, ())
-        ):
-            raise DispatchStopped(
-                "interpretation context transcription is held"
-            )
         producer = stage_planning.batch_stage(doc.kind)
         if "transcription.json" in producer.input_artifacts:
-            self._prepare_interpretation_context(doc, self._transcription(doc))
+            self.interpretation.publish(
+                doc, self.interpretation.build(doc, self._transcription(doc))
+            )
         batch = self._reused_view(
             doc, doc.batch, ClaimBatch.model_validate_json
         )

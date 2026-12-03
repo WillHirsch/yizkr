@@ -1,8 +1,10 @@
 """Context readiness and freshness across the ordinary pipeline boundaries."""
 
+import io
 from datetime import UTC, datetime
 
 import pytest
+from PIL import Image
 
 from tests.fixtures import pdfs
 from tests.fixtures.document_processing import make_batch
@@ -23,7 +25,7 @@ from yizkr.pipeline.scratch import ScratchDriver
 pytestmark = pytest.mark.usefixtures("fixed_capture")
 
 
-def inputs(tmp_path, *, standalone):
+def inputs(tmp_path, *, standalone, neighbour=False):
     folder = tmp_path / "sources"
     folder.mkdir()
     if standalone:
@@ -31,9 +33,25 @@ def inputs(tmp_path, *, standalone):
     for number in (1, 2):
         page = pdfs.Page().text(pdfs.lines(TITLE))
         # Distinct containers, with the same original source at actual pages.
-        pages = [page] * number + [scan(pdfs.jpeg())]
+        pages = [page] * number
+        if neighbour:
+            # another original image's page, read on its own, just before it
+            pages.append(scan(other_jpeg()))
+        pages.append(scan(pdfs.jpeg()))
         (folder / f"{number}-booklet.pdf").write_bytes(pdfs.pdf(pages))
     return folder
+
+
+def other_jpeg() -> pdfs.Image:
+    """A JPEG of the fixture's size whose bytes are not pdfs.JPEG's."""
+    data = io.BytesIO()
+    Image.linear_gradient("L").resize(pdfs.JPEG_SIZE).save(data, "JPEG")
+    width, height = pdfs.JPEG_SIZE
+    return pdfs.Image(
+        f"/Width {width} /Height {height} /ColorSpace /DeviceGray "
+        "/BitsPerComponent 8 /Filter /DCTDecode",
+        data.getvalue(),
+    )
 
 
 def driver_for(tmp_path, folder, monkeypatch):
@@ -115,7 +133,15 @@ def test_first_source_extraction_has_every_matching_container(
         and event.get("stage") == "extraction"
         and event["event"] == "started"
     )
-    for parent in driver._interpretation_parents[request.artifact.sha1]:
+    # the target is the standalone image, or the excerpt the containers make
+    target = next(
+        doc
+        for doc in [*docs, *driver.excerpts.found().values()]
+        if doc.sha1 == request.artifact.sha1
+    )
+    parents = driver.interpretation.parents(target)
+    assert parents
+    for parent in parents:
         assert (
             sum(
                 event.get("subject") == parent.sha1
@@ -173,7 +199,8 @@ def test_failed_parent_is_a_gap_even_when_a_stale_reading_exists(
     driver, docs, pending, captured = driver_for(tmp_path, folder, monkeypatch)
     parent = next(doc for doc in docs if doc.kind == "pdf")
     driver._prepare(parent)
-    driver._transcription(parent)
+    # A reading recorded before the dispatch does not outlast a failed one.
+    driver.interpretation.record(parent, driver._transcription(parent))
     driver._views.clear()  # Current dispatch must not use the persisted view.
     transcribe = driver._step_transcribe
 
@@ -204,7 +231,7 @@ def test_context_appearance_change_and_removal_invalidate_both_views(
     target = next(doc for doc in docs if doc.kind == "media")
     reading = driver._transcription(target)
     original = target.transcription.read_bytes()
-    context = driver._interpretation_contexts[target.sha1]
+    context = driver.interpretation.context(target)
     target.critique.write_text("[]")
     target.derivations.record(target.critique)
     assert target.derivations.current(target.batch)
@@ -215,16 +242,16 @@ def test_context_appearance_change_and_removal_invalidate_both_views(
         None,
         context,
     ):
-        monkeypatch.setattr(
-            driver, "_interpretation_context", lambda *_a, value=changed: value
-        )
-        driver._prepare_interpretation_context(target, reading)
+        driver.interpretation.publish(target, changed)
+        assert target.interpretation_context.exists() is (changed is not None)
         assert target.transcription.read_bytes() == original
         assert not target.derivations.current(target.batch)
         assert not target.derivations.current(target.critique)
         target.derivations.record(target.batch)
         target.derivations.record(target.critique)
-    driver._prepare_interpretation_context(target, reading)
+    driver.interpretation.publish(
+        target, driver.interpretation.build(target, reading)
+    )
     assert target.derivations.current(target.batch)
     assert target.derivations.current(target.critique)
 
@@ -233,7 +260,7 @@ def test_estimate_context_is_read_only_and_future_readings_are_unknown(
     tmp_path,
     monkeypatch,
 ):
-    folder = inputs(tmp_path, standalone=True)
+    folder = inputs(tmp_path, standalone=True, neighbour=True)
     driver, docs, pending, _captured = driver_for(
         tmp_path, folder, monkeypatch
     )
@@ -252,17 +279,23 @@ def test_estimate_context_is_read_only_and_future_readings_are_unknown(
     estimator = Estimator(folder, driver.state_dir, exclusions=ExclusionList())
     planned = estimator.documents()
     target = next(doc for doc in planned if doc.sha1 == original.sha1)
-    estimator._interpretation_readings = dict(driver._interpretation_readings)
+    for parent in estimator.interpretation.parents(target):
+        estimator.interpretation.record(
+            parent, driver.interpretation.reading(parent)
+        )
     before = {
         path: path.read_bytes()
         for path in driver.state_dir.rglob("*")
         if path.is_file()
     }
-    assert not estimator._estimate_interpretation_context(target, reading)
+    # Until the estimate builds a context, the one last published stands.
     assert (
-        estimator._interpretation_contexts[target.sha1]
-        == driver._interpretation_contexts[target.sha1]
+        estimator._stands(target, target.batch, ClaimBatch.model_validate_json)
+        is not None
     )
+    assert not estimator._estimate_interpretation_context(target, reading)
+    context = driver.interpretation.context(target)
+    assert estimator.interpretation.context(target) == context
     assert (
         estimator._stands(target, target.batch, ClaimBatch.model_validate_json)
         is not None
@@ -278,18 +311,18 @@ def test_estimate_context_is_read_only_and_future_readings_are_unknown(
         "_engine_for",
         lambda role: fresh._keyed.setdefault(role, _keyed(client)),
     )
-    for parent in fresh._interpretation_parents[target.sha1]:
+    for parent in fresh.interpretation.parents(target):
         fresh._tally = _Tally(fresh._asked)
         result = fresh._transcription(parent, True, _Made())
         assert result.view is not None and result.tally.hits > 0
-        fresh._interpretation_readings[parent.sha1] = result.view
+        fresh.interpretation.record(parent, result.view)
     assert not fresh._estimate_interpretation_context(target, reading)
     assert (
-        fresh._interpretation_contexts[target.sha1].prompt_block()
-        == driver._interpretation_contexts[target.sha1].prompt_block()
+        fresh.interpretation.context(target).prompt_block()
+        == context.prompt_block()
     )
     assert not fresh.state_dir.exists()
-    parent = estimator._interpretation_parents[target.sha1][0]
+    parent = estimator.interpretation.parents(target)[0]
     estimator._context_made[parent.sha1] = _Made()  # a future model reading
     roles = []
     monkeypatch.setattr(estimator, "_engine_for", roles.append)
@@ -299,6 +332,24 @@ def test_estimate_context_is_read_only_and_future_readings_are_unknown(
     assert outcome.estimated == CHUNKS and not outcome.reused
     assert outcome.tally.hits == 0
     assert roles == ["extract"]
+
+    # Indexing the documents again forgets every reading recorded before, so
+    # each container is a gap until its reading completes again.
+    estimator.interpretation.index(planned)
+    forgotten = estimator.interpretation.build(target, reading)
+    assert not forgotten.groups
+    assert {gap.container.sha1 for gap in forgotten.gaps} == {
+        parent.sha1 for parent in estimator.interpretation.parents(target)
+    }
+
+    # Once no container places the image, its context is built as None, and
+    # the context published before is no longer an input of its views.
+    estimator.interpretation.index([target])
+    assert estimator.interpretation.build(target, reading) is None
+    assert (
+        estimator._stands(target, target.batch, ClaimBatch.model_validate_json)
+        is None
+    )
     assert before == {
         path: path.read_bytes()
         for path in driver.state_dir.rglob("*")
@@ -353,14 +404,19 @@ def test_unchanged_claims_preserve_approval_after_context_refresh(
 
     monkeypatch.setattr(text_stages, "extract", extract)
     monkeypatch.setattr(text_stages, "critique", critique)
-    context = driver._interpretation_contexts[target.sha1]
-    # One corroborating placement disappears; primary evidence and proposed
-    # values remain the same. Both model stages reconsider the input.
-    smaller = context.model_copy(update={"groups": context.groups[:1]})
-    monkeypatch.setattr(driver, "_interpretation_context", lambda *_a: smaller)
+    # One container's reading is withdrawn, so its placement becomes a gap;
+    # primary evidence and proposed values remain the same. Both model
+    # stages reconsider the input.
+    withdrawn = driver.interpretation.parents(target)[0]
+    driver.interpretation.drop(withdrawn)
     driver._derive(target)
     driver._critique(target, batch)
     assert calls == ["extract", "critique"]
+    context = driver.interpretation.context(target)
+    assert withdrawn.sha1 in {gap.container.sha1 for gap in context.gaps}
+    assert withdrawn.sha1 not in {
+        group.container.sha1 for group in context.groups
+    }
     assert target.dir.joinpath("review.reviewed.csv").read_bytes() == decision
     assert target.dir.joinpath("approved.json").exists()
     driver._derive(target)
