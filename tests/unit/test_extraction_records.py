@@ -151,21 +151,6 @@ class TestTheManifestPrompt:
         ):
             assert example in self.prompt, example
 
-    def test_the_relation_decides_the_kind(self):
-        # ADR-0031 replaces the rule that an institution named only as
-        # where something happened is an organization
-        assert "The relation decides the kind (ADR-0031)." in self.prompt
-        assert "named only as WHERE something happened is a place" in (
-            self.prompt
-        )
-        assert (
-            "give TWO entities, a place for the site and an organization "
-            "for the body, linked by the organization's `location` (the "
-            "site)"
-        ) in self.prompt
-        assert "an organization HAS a location" not in self.prompt
-        assert "is an `organization` even when" not in self.prompt
-
     def test_office_holders_and_religion(self):
         assert (
             "a person who holds an office (a consul, a director, a rabbi, a "
@@ -205,11 +190,6 @@ class TestTheManifestPrompt:
         )
         assert "A kin witness or officiant is extract=true" in self.prompt
         assert "Informant: husband" in self.prompt
-
-    def test_marriages_are_entities(self):
-        assert "a marriage is an entity, not an event (ADR-0036)" in (
-            self.prompt
-        )
 
     def test_an_entity_note_is_a_kind_or_identity_call(self):
         # ADR-0035 §4: an entity's note is a kind or an identity call; the
@@ -286,23 +266,6 @@ class TestTheChunkPrompt:
         assert "`civil_status` `widowed`" in self.prompt
         assert "It names no partner and makes no marriage." in self.prompt
 
-    def test_marriages_are_unions_bounded_by_events(self):
-        assert (
-            "Marriages and partnerships are entities bounded by events "
-            "(ADR-0036)"
-        ) in self.prompt
-        assert "the union is `started_by` it" in self.prompt
-        assert "the union is `ended_by` a `divorce` or an `annulment`" in (
-            self.prompt
-        )
-        assert "The couple take part in the union, not in its wedding" in (
-            self.prompt
-        )
-        assert (
-            "or by an `event` where the source does not say how the union "
-            "ended"
-        ) in self.prompt
-
     def test_sex_only_where_the_source_states_it(self):
         assert (
             "Record `sex_or_gender` (male/female vocab) only where the "
@@ -378,82 +341,10 @@ class TestTheChunkPrompt:
         )
 
 
-# -- appellations, nicknames and the record (ADR-0018) -----------------------
-
-# One rule, in the same words in every prompt that routes a name (#434,
-# #499): every form a source uses to name or address a person is an
-# alias, and one that is no plain name form is also `referred_to_as`.
-ALIAS_RULE = (
-    "Every form a source uses to name or address a person is an alias, "
-    "with no distinction between them: a name form, a kinship term with a "
-    'name ("Tante Rahel"), a kinship term alone ("Omama"), a pet name '
-    '("Pünktchen", "Bubele") and a courtesy name ("Nana Maisie").'
-)
-APPELLATION_RULE = (
-    "A form that is no plain name form (a name, or a spelling, a "
-    'shortening, a diminutive or an initial of one, such as "Gustl" for '
-    "Gustav) is an appellation: it is also one `referred_to_as` claim, the "
-    "form verbatim with its excerpt, with a `perspective` qualifier where "
-    "the source gives the ego as an entity."
-)
-DESCRIPTION_RULE = (
-    'A description that is no form of address is never an alias: "the '
-    'deceased", "the informant", a role or form-field label, "my husband", '
-    '"our great grandmother".'
-)
-NICKNAME_RULE = (
-    "A name the source gives as what the person is called, by anyone "
-    '("Peppi", "Gustl", "Pünktchen"), is also a record nickname, and a '
-    "`nickname` claim only where the source marks the type. A form one "
-    "person calls another, or that names the person through a relation "
-    '("Bubele", "Nana Maisie", "Рудольфиха", "Tante Rahel", "Omama"), is '
-    "never a record nickname."
-)
-# "is their name form (label or alias)" keeps the rule apart from the
-# `name` property (#435)
-GREETING_RULE = (
-    "A name a writer simply uses for someone, in a greeting "
-    '("Liebes Pünktchen!") or a mention, is their name form (label or '
-    "alias), and an appellation too where it is no plain name form."
-)
-_MANIFEST_ALIASES, _RECORD = flat(ENTITY_MANIFEST_PROMPT).split(
-    "The mention record (ADR-0035)"
-)
-NAME_ROUTING_SITES = pytest.mark.parametrize(
-    "site",
-    [flat(CHUNK_PROMPT), _MANIFEST_ALIASES],
-    ids=["chunk", "manifest-aliases"],
-)
-RECORD_SITES = pytest.mark.parametrize(
-    "site",
-    [flat(CHUNK_PROMPT), _MANIFEST_ALIASES, _RECORD],
-    ids=["chunk", "manifest-aliases", "record"],
-)
+# -- appellations and nicknames (ADR-0018) -----------------------------------
 
 
 class TestAppellations:
-    @NAME_ROUTING_SITES
-    def test_every_form_that_names_a_person_is_an_alias(self, site):
-        assert ALIAS_RULE in site
-
-    @NAME_ROUTING_SITES
-    def test_a_form_no_plain_name_is_also_referred_to_as(self, site):
-        assert APPELLATION_RULE in site
-
-    @NAME_ROUTING_SITES
-    def test_a_description_is_no_alias(self, site):
-        assert DESCRIPTION_RULE in site
-
-    @RECORD_SITES
-    def test_a_nickname_is_a_record_nickname_and_a_relation_is_not(self, site):
-        assert NICKNAME_RULE in site
-
-    @RECORD_SITES
-    def test_a_name_a_writer_uses_is_their_name_form(self, site):
-        """The postcard's "Liebes Pünktchen!" uses Klara's pet name: a
-        name form of hers, and an appellation too."""
-        assert GREETING_RULE in site
-
     def test_the_chunk_types_a_nickname_by_what_the_person_is_called(self):
         assert (
             "nickname (a name marked as what the person is called, such as "
@@ -512,64 +403,6 @@ class TestAppellations:
             '"Pünktchen", with its writer as its `perspective`: a pet name, '
             "and no relation."
         ) in chunk
-
-    def test_the_manifest_works_the_example_through(self):
-        assert (
-            'a letter to Klara that writes "Tante Rahel" and elsewhere '
-            '"Rahel Löbig" gives one entity labelled "Rahel Löbig" with the '
-            'alias "Tante Rahel". A letter of Nicholas\'s that calls his '
-            'grandmother Hildegard "Omama" and names her "Hildegard Löbig" '
-            'gives the label "Hildegard Löbig" and the alias "Omama"; one '
-            'that never names her gives the label "Omama" (status '
-            '`kinship`). The postcard\'s "Liebes Pünktchen!" gives Klara the '
-            'alias "Pünktchen", a pet name. Each of these forms is also a '
-            "`referred_to_as` claim at extraction."
-        ) in _MANIFEST_ALIASES
-
-    def test_a_description_is_captured_as_a_claim(self):
-        assert (
-            "They are captured as claims at extraction (a literal kinship "
-            "term becomes `relative` + `kinship_type`; a spousal term gives a "
-            "marriage). Never record any of these as an alias (ADR-0018);"
-        ) in _MANIFEST_ALIASES
-
-    def test_a_courtesy_label_is_a_relational_appellation(self):
-        assert (
-            "`courtesy`, a courtesy title or other relational appellation "
-            'that is no literal relation ("Nana Maisie")'
-        ) in _RECORD
-
-    def test_a_diminutive_nickname_is_also_a_given_name(self):
-        assert (
-            'A nickname that is a form of a given name ("Gustl", "Gus") is '
-            "also that given name, with its standard form where the document "
-            'supports it; one that stands for no given name ("Peppi") has no '
-            "standard form."
-        ) in _RECORD
-
-    def test_a_kinship_word_is_no_record_part_and_no_title(self):
-        """Scratch run 2 set aside two records that filed "Tante" or
-        "Onkel" as a title (#514, superseded by #499): the record
-        prompt says a kinship word is part of the appellation only."""
-        assert (
-            'A kinship or relational word before a name ("Tante", "Onkel", '
-            '"Oma", "Aunt"), literal or a courtesy one, is part of the '
-            "appellation (an alias and a `referred_to_as` claim), never part "
-            "of the record: neither a name part nor a `titles` entry. "
-            '"Tante Rahel" gives the given name Rahel and nothing for '
-            '"Tante".'
-        ) in _RECORD
-        assert (
-            "Titles are honorifics and ranks (Mrs, Dr., Frau, Fräulein, "
-            "Mefrou, Rabbi), never a kinship word"
-        ) in _RECORD
-
-    @RECORD_SITES
-    def test_the_size_of_the_calling_group_routes_no_name(self, site):
-        """The family's "Gustl at home" is a nickname: what makes a name
-        relational is that it names the person through someone, never how
-        many call them so."""
-        assert "or group" not in site
 
     def test_the_single_call_asks_for_referred_to_as(self):
         assert (

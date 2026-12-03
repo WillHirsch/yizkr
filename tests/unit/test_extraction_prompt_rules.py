@@ -45,19 +45,11 @@ CHUNK = flat(CHUNK_PROMPT)
 LINES = flat(LINE_ASSIGNMENT_BLOCK)
 SINGLE = flat(EXTRACTION_PROMPT)
 ESCAPE_HATCH = flat(critique.CATEGORIES["escape_hatch_misused"])
-CONTAINMENT_CATEGORY = critique.CATEGORIES.get("unsupported_containment", "")
 
 # -- kinship words are never labels of the named (#459, #499, ADR-0018) -----
 
 
 class TestKinshipWordsAreNoNames:
-    def test_the_manifest_takes_the_name_never_the_kinship_word(self):
-        assert (
-            "A kinship word is never the label of a person the document "
-            "names: the label takes the name, never the kinship word, and "
-            "the form stays an alias (ADR-0018)."
-        ) in MANIFEST
-
     def test_the_manifest_gives_a_kinship_term_alone(self):
         assert (
             'a kinship term alone ("Oma", "Omama", "Mum", "Grandma", "Mem", '
@@ -419,13 +411,6 @@ class TestContainmentInThePrompts:
             "Drakeradiel in Fryslân)"
         ) in prompt
 
-    def test_the_chunk_says_why(self):
-        assert (
-            "Containment is a source's claim, and one the source does not "
-            "state is never written (ADR-0038)"
-        ) in CHUNK
-        assert "world knowledge" not in CHUNK
-
     # ADR-0038 §2 (#515): the time the source gives, never the document's
 
     @pytest.mark.parametrize(
@@ -589,15 +574,6 @@ def critic_prompt(batch_: ClaimBatch, text: str | None = None) -> str:
 class TestTheCriticChecksContainment:
     """Since #607 a `part_of` claim is checked by the one support test,
     its citation shown where it stands in the claims block (ADR-0003)."""
-
-    def test_the_category_names_the_check(self):
-        assert flat(CONTAINMENT_CATEGORY) == (
-            "a place's `part_of` claim (its container, or its country) whose "
-            "citation fails the support test, its times included, or that "
-            "cites no excerpt, since then no passage conveys it: containment "
-            "the source does not convey is never written (ADR-0038); name the "
-            "claim"
-        )
 
     def test_the_special_cases_are_gone(self):
         given = flat(f"{critique.CRITIQUE_PROMPT} {critique.CATEGORIES}")

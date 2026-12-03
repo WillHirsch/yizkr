@@ -89,8 +89,8 @@ CATEGORIES: dict[str, str] = {
         'description recorded as an alias ("my husband", "our great '
         'grandmother"): the label takes the name, and an appellation is an '
         "alias and a `referred_to_as` claim (a literal kinship term also "
-        "`relative` + `kinship_type`; a spousal term gives a marriage) "
-        "(ADR-0018). A kinship term, a pet name or a courtesy name among "
+        "`relative` + `kinship_type`; a spousal term gives a marriage). "
+        "A kinship term, a pet name or a courtesy name among "
         'the aliases ("Tante Rahel", "Omama", "Pünktchen", "Nana Maisie") '
         "is right and no finding. A person the document never names is "
         "rightly labelled with the document's own words for them (the "
@@ -120,14 +120,14 @@ CATEGORIES: dict[str, str] = {
         "`religion`"
     ),
     "relation_kind_mismatch": (
-        "a claim whose relation takes a kind its value is not (ADR-0031: "
-        "the relation decides the kind): a relation of place (place of "
+        "a claim whose relation takes a kind its value is not (the "
+        "relation decides the kind): a relation of place (place of "
         "birth, death or burial, residence, location, citizenship) takes a "
         "place; a "
         "relation of agency (issued by, carried out by, employer, educated "
         "at, member of) takes an organization; a relation of authorship or "
         "address (author, addressee: who wrote or made a document, and "
-        "whom it was addressed to, ADR-0039) takes a person, an "
+        "whom it was addressed to) takes a person, an "
         "organization or a family, so an author or an addressee that is a "
         "place is a finding"
     ),
@@ -139,8 +139,7 @@ CATEGORIES: dict[str, str] = {
         "a place's `part_of` claim (its container, or its country) whose "
         "citation fails the support test, its times included, or that "
         "cites no excerpt, since then no passage conveys it: containment "
-        "the source does not convey is never written (ADR-0038); name the "
-        "claim"
+        "the source does not convey is never written; name the claim"
     ),
     "evidence_does_not_state": (
         "a place's `within` entry whose evidence fails the support test: "
@@ -156,7 +155,7 @@ CATEGORIES: dict[str, str] = {
         "a birth or a death the transcription states with a date or a "
         "place, where no claim gives that person the date or the place (a "
         "`date_of_birth` or `place_of_birth`, a `date_of_death` or "
-        "`place_of_death`): name the person's entity (ADR-0040 §3)"
+        "`place_of_death`): name the person's entity"
     ),
 }
 

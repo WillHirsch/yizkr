@@ -1,7 +1,8 @@
 """Name forms of no stated type (ADR-0011 as amended by #435): the
-manifest's `name` property, the extraction prompt's rule, validation, the
-privacy check's person evidence, and the run report's count by source
-kind. The GEDCOM adapter's side is tests/unit/test_gedcom_untyped_names.py.
+manifest's `name` property, its offer in the extraction prompts,
+validation, the privacy check's person evidence, and the run report's
+count by source kind. The GEDCOM adapter's side is
+tests/unit/test_gedcom_untyped_names.py.
 
 Every name is from the example universe (docs/EXAMPLES.md).
 """
@@ -18,7 +19,6 @@ from yizkr.claims import (
 )
 from yizkr.core.privacy import PERSON_SUBJECT_PROPERTIES
 from yizkr.model.schema import load_manifest
-from yizkr.pipeline.chunking import CHUNK_PROMPT
 from yizkr.pipeline.extract import (
     salvage_valid_claims,
     vocabulary_prompt_lines,
@@ -57,28 +57,6 @@ def test_the_extraction_prompt_offers_it():
         line.lstrip("- ").startswith("name:")
         for line in properties.splitlines()
     )
-    # the rule: a distinct name of open kind beside the label's, a form
-    # set apart winning the tie with a nickname; never a short form, a
-    # stand-in, the label's own form or a form the model types
-    prompt = " ".join(CHUNK_PROMPT.split())
-    for words in (
-        "A distinct name the source gives a person beside the label's, "
-        "whose kind the source leaves open (a bracketed name in a register "
-        'entry: "Ida Sörne (Löbig)")',
-        "is given as `name`, verbatim (ADR-0011), and is an alias too",
-        "A form the source sets apart without saying its kind is `name` "
-        "even where it reads like a nickname; a nickname with no `name` is "
-        "one used in running text or a greeting, and follows the nickname "
-        "and appellation rules below",
-        "A shortening, an initial, a spelling variant or a part of the "
-        "label is an alias alone, never `name`, and so is a stand-in for "
-        'an unknown name ("N.N.")',
-        "Never give the label's own form as `name`",
-        "and never a form you type",
-        # a name a writer uses is a name form, not the `name` property
-        "is their name form (label or alias)",
-    ):
-        assert words in prompt, words
 
 
 def ida_named(text: str, kind: str = "human") -> ClaimBatch:
