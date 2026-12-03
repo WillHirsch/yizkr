@@ -14,6 +14,8 @@ from yizkr.model.schema import (
     load_manifest,
     read_manifest_data,
 )
+from yizkr.pipeline.critique import prompt_vocabulary
+from yizkr.pipeline.extract import vocabulary_prompt_lines
 
 
 @pytest.fixture(scope="module")
@@ -118,6 +120,16 @@ class TestRealManifest:
         assert "organization" in manifest.items
         assert manifest.items["organization"].subclass_of is None  # top-level
         assert manifest.properties["employer"].datatype == "wikibase-item"
+
+    def test_ownership_of_an_organization_reaches_the_model(self):
+        """The chunk-extraction prompt offers `owner_of` and the critique
+        prompt lists it, each read by its key."""
+        properties, _ = vocabulary_prompt_lines()
+        offered = {
+            line.split(":")[0].strip() for line in properties.splitlines()
+        }
+        assert "owner_of" in offered
+        assert "owner_of" in prompt_vocabulary()[0]
 
     def test_open_schema_holding_class_and_type_hint(self, manifest):
         """ADR-0013: the escape hatch's holding class and hint property."""

@@ -627,6 +627,7 @@ DOCUMENTED_SUBJECT_EVIDENCE = (
     "number_of_children",
     "occupation",
     "employer",
+    "owner_of",
     "educated_at",
     "country_of_citizenship",
     "residence",

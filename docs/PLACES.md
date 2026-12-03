@@ -4,7 +4,7 @@ A place identity, a source's assertion about its surroundings and an organizatio
 
 ## Place or acting organization (ADR-0012, ADR-0031)
 
-The relation being asserted determines the needed entity. Born, buried, resident, located or detained at a named institution requires a place. Issuing a certificate, carrying out an act, employing or educating requires an organization. Membership can identify an organization or a named family. A camp, school, prison or hospital is not automatically an organization merely because it can act in another context.
+The relation being asserted determines the needed entity. Born, buried, resident, located or detained at a named institution requires a place. Issuing a certificate, carrying out an act, employing or educating requires an organization. Membership can identify an organization or a named family. Ownership (`owner_of`) identifies an organization a person owns; a building, land or other site a person owns is a place, which `owner_of` refuses, so that ownership has no property and stays a logged relation gap. A camp, school, prison or hospital is not automatically an organization merely because it can act in another context.
 
 If the source uses an institution both as a site and as a body, represent the two entities separately and link the organization to its source-stated `location`. Preserve the source's names; do not invent a site/body pair, a location or a normalized institutional name without support. A human officeholder remains human; a generic reference such as “the company” does not become an organization alias. Historical places that no longer exist remain ordinary places, with any bounds the source gives.
 
@@ -16,6 +16,7 @@ If the source uses an institution both as a site and as a body, represent the tw
 | `employer` | The person's employer organization, independent of their occupation; source-stated employment dates can qualify the assertion. |
 | `educated_at` | Source-stated education at an organization. |
 | `member_of` | Source-stated membership in an organization or family. |
+| `owner_of` | Source-stated ownership of an organization by the subject person, co-ownership included: each owner has an assertion of their own, and no share is recorded. Distinct from `employer` and `occupation`, none of them implying another; source-stated dates can qualify the assertion. |
 
 ### What kind validation establishes
 

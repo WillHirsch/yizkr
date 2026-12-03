@@ -346,7 +346,8 @@ def claim(subject: str, prop: str, value: dict, *qualifiers: dict) -> dict:
 # The divorce judgment (1957) and the documents around it: Leopold and
 # Agnes, their marriage, its civil wedding, the divorce the Landgericht
 # Rekau carried out, the court prison where Leopold was held, and Rudolf's
-# 1958 letter's kin.
+# 1958 letter's kin; and the 1912 address book's hat-making firm, which
+# Sebastian owned, its premises and his trade.
 ENTITIES = [
     entity("leopold", "Leopold Löbig", "human"),
     entity("agnes", "Agnes Löbig", "human"),
@@ -365,6 +366,9 @@ ENTITIES = [
     entity("cecilie", "Cäcilie Löbig", "human"),
     entity("eugen", "Eugen Löbig", "human"),
     entity("hint", "RMS Flund", "unclassified_entity", type_hint="ship"),
+    entity("firm", "Hutmacherei zum Blauen Hut", "organization"),
+    entity("premises", "Brunnenring 35", "place"),
+    entity("hatter", "Hutmacher", "occupation_class"),
 ]
 
 
@@ -403,6 +407,15 @@ class TestTheRelationDecidesTheKind:
             claim("leopold", "said_to_be_the_same_as", item("gustav")),
             claim("leopold", "depicts", item("prison")),
             claim("leopold", "sex_or_gender", vocab("male")),
+            # "Inh. Sebastian Löbig": the address book names him the
+            # firm's owner in 1912, and says nothing of when that began
+            claim(
+                "sebastian",
+                "owner_of",
+                item("firm"),
+                qualifier("point_in_time", {"type": "time", "year": 1912}),
+            ),
+            claim("sebastian", "owner_of", item("hint")),
         ],
     )
     def test_a_value_of_an_accepted_kind_stands(self, claim_):
@@ -461,6 +474,25 @@ class TestTheRelationDecidesTheKind:
                 "civil_status",
                 "female",
             ),
+            # the firm's premises are a place, whose ownership no
+            # property records
+            (
+                claim("sebastian", "owner_of", item("premises")),
+                "owner_of",
+                "place",
+            ),
+            # owners are never linked to each other
+            (
+                claim("sebastian", "owner_of", item("eugen")),
+                "owner_of",
+                "human",
+            ),
+            # a trade is an occupation, never a firm owned
+            (
+                claim("sebastian", "owner_of", item("hatter")),
+                "owner_of",
+                "occupation_class",
+            ),
         ],
     )
     def test_a_value_of_another_kind_is_refused(self, claim_, prop, kind):
@@ -484,6 +516,11 @@ class TestTheRelationDecidesTheKind:
             (
                 claim("divorce", "carried_out_by", vocab("organization")),
                 "carried_out_by",
+                "organization",
+            ),
+            (
+                claim("sebastian", "owner_of", vocab("organization")),
+                "owner_of",
                 "organization",
             ),
             (
