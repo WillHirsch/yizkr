@@ -15,12 +15,17 @@ from tests.unit.test_pdf_exclusions import (
     scan,
 )
 from tests.unit.test_run_provenance import fixed_capture  # noqa: F401
-from yizkr.claims import ClaimBatch, ExtractionRunMetadata
+from yizkr.claims import ArtifactRef, ClaimBatch, ExtractionRunMetadata
 from yizkr.core.corpus import ExclusionList
 from yizkr.pipeline import text_stages
 from yizkr.pipeline.estimate import CHUNKS, Estimator, _keyed, _Made, _Tally
+from yizkr.pipeline.interpretation_contexts import (
+    InterpretationContexts,
+    saved_image_readings,
+)
 from yizkr.pipeline.llm import cached_client, open_cache, read_cache
 from yizkr.pipeline.scratch import ScratchDriver
+from yizkr.pipeline.transcribe import Transcription
 
 pytestmark = pytest.mark.usefixtures("fixed_capture")
 
@@ -221,6 +226,100 @@ def test_failed_parent_is_a_gap_even_when_a_stale_reading_exists(
     assert parent.sha1 in {gap.container.sha1 for gap in request.context.gaps}
 
 
+class RejectingChecks:
+    """Reading checks that find something wrong with every saved image
+    reading."""
+
+    def image_failure(self, doc, sha1):
+        return "fictional rejected reading"
+
+
+def test_a_saved_image_reading_its_check_rejects_is_a_gap(
+    tmp_path,
+    monkeypatch,
+):
+    folder = inputs(tmp_path, standalone=True, neighbour=True)
+    driver, docs, pending, captured = driver_for(tmp_path, folder, monkeypatch)
+    assert driver._dispatch(pending) == (None, [])
+    target = next(doc for doc in docs if doc.kind == "media")
+    (request,) = [
+        request for request in captured if request.artifact.sha1 == target.sha1
+    ]
+    # The run's context reads the neighbouring image's saved reading.
+    neighbours = {
+        passage.owner.sha1
+        for group in request.context.groups
+        for passage in group.passages
+        if passage.kind == "image" and passage.owner.sha1 != target.sha1
+    }
+    assert neighbours and not request.context.gaps
+    contexts = InterpretationContexts(
+        driver.containers, saved_image_readings(RejectingChecks())
+    )
+    contexts.index(docs)
+    parents = contexts.parents(target)
+    for parent in parents:
+        contexts.record(parent, driver.interpretation.reading(parent))
+    checked = contexts.build(target, request.transcription)
+    assert neighbours.isdisjoint(
+        passage.owner.sha1
+        for group in checked.groups
+        for passage in group.passages
+    )
+    assert {gap.container.sha1 for gap in checked.gaps} == {
+        parent.sha1 for parent in parents
+    }
+
+
+class FailingPreparations:
+    """The run's container preparations, except that preparing a document
+    in `failing` raises."""
+
+    def __init__(self, containers):
+        self.containers = containers
+        self.failing = set()
+
+    def container_sources(self, doc):
+        if doc.sha1 in self.failing:
+            raise RuntimeError("fictional unavailable preparation")
+        return self.containers.container_sources(doc)
+
+
+def test_a_container_whose_preparation_fails_is_a_gap_and_places_nothing(
+    tmp_path,
+    monkeypatch,
+):
+    folder = inputs(tmp_path, standalone=True)
+    driver, docs, _pending, _captured = driver_for(
+        tmp_path, folder, monkeypatch
+    )
+    target = next(doc for doc in docs if doc.kind == "media")
+    preparations = FailingPreparations(driver.containers)
+    contexts = InterpretationContexts(
+        preparations, saved_image_readings(driver.reading_checks)
+    )
+    contexts.index(docs)
+    unavailable, unread = contexts.parents(target)
+    # Once the documents are indexed, a container whose preparation fails
+    # is a gap, as is one whose reading has not completed.
+    preparations.failing.add(unavailable.sha1)
+    reading = Transcription(
+        artifact=ArtifactRef(sha1=target.sha1),
+        text=EXTRACT,
+        engine="fictional",
+    )
+    built = contexts.build(target, reading)
+    assert not built.groups
+    assert {gap.container.sha1 for gap in built.gaps} == {
+        unavailable.sha1,
+        unread.sha1,
+    }
+    # One whose preparation fails as the documents are indexed places
+    # nothing.
+    contexts.index(docs)
+    assert contexts.parents(target) == (unread,)
+
+
 def test_context_appearance_change_and_removal_invalidate_both_views(
     tmp_path,
     monkeypatch,
@@ -383,9 +482,11 @@ def test_unchanged_claims_preserve_approval_after_context_refresh(
     target.dir.joinpath("approved.json").write_text(batch.model_dump_json())
     decision = target.dir.joinpath("review.reviewed.csv").read_bytes()
     calls = []
+    given = []
 
     def extract(request, client=None, **kwargs):
         calls.append("extract")
+        given.append(request.context)
         return text_stages.ExtractionResult(
             "complete",
             batch,
@@ -400,6 +501,7 @@ def test_unchanged_claims_preserve_approval_after_context_refresh(
 
     def critique(request, client):
         calls.append("critique")
+        given.append(request.context)
         return text_stages.CritiqueResult([], "complete", [], [], {})
 
     monkeypatch.setattr(text_stages, "extract", extract)
@@ -417,6 +519,8 @@ def test_unchanged_claims_preserve_approval_after_context_refresh(
     assert withdrawn.sha1 not in {
         group.container.sha1 for group in context.groups
     }
+    # Each model stage is given the context it was reconsidered for.
+    assert given == [context, context]
     assert target.dir.joinpath("review.reviewed.csv").read_bytes() == decision
     assert target.dir.joinpath("approved.json").exists()
     driver._derive(target)

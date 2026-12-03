@@ -1,8 +1,8 @@
 """The interpretation-context component
 (yizkr.pipeline.interpretation_contexts) stands without the scratch
-driver. Its behaviour, for the run and for the estimate, is held by
-test_interpretation_driver.py, through the component the driver and the
-estimate hold."""
+driver. Its behaviour, for the run and for the estimate, is tested in
+test_interpretation_driver.py, mostly through the component the driver
+and the estimate hold."""
 
 import subprocess
 import sys
