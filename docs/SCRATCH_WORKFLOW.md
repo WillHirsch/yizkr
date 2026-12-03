@@ -148,6 +148,8 @@ flowchart TD
 
 Context can resolve a continuing reference. When neighboring text is supplied, every proposed claim must quote the target image's own text; a quotation found only in a neighboring reading cannot justify attribution to the target. The same context reaches entity discovery, chunk extraction and critique. Context additions, removals or changes invalidate extraction and critique even when the target reading is unchanged. Unchanged proposals and review basis preserve existing approvals after recomputation. Context preserves available evidence for interpretation; model extraction and identity proposals still require review.
 
+Implementation: [context content and builder](../src/yizkr/pipeline/interpretation_context.py), [a run's parent index, completed container readings and published contexts](../src/yizkr/pipeline/interpretation_contexts.py), shared by the scratch driver and the call estimate.
+
 ## Extraction: entity discovery, chunks and validated claims
 
 Extraction starts with an entity-manifest call even for short documents. The normal path below separates model inference from deterministic processing. Entity and chunk intermediates are in memory; the cylinders show the persisted inputs and outputs.
