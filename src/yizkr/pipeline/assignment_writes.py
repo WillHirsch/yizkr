@@ -39,6 +39,12 @@ from yizkr.pipeline.claim_review import (
     pin_claim_review,
     prepare_claim_review,
 )
+from yizkr.pipeline.claim_statements import (
+    ClaimSerializer,
+    pre_plan_refusals,
+    self_references,
+    unsupported_dates,
+)
 from yizkr.pipeline.identity_review import ReviewRefused, ReviewStore
 from yizkr.pipeline.run_provenance import (
     application_record,
@@ -54,12 +60,6 @@ from yizkr.pipeline.run_statements import (
 )
 from yizkr.pipeline.source_bindings import unique_source_qids
 from yizkr.pipeline.source_context import placed_owners
-from yizkr.pipeline.writer import (
-    BatchWriter,
-    pre_plan_refusals,
-    self_references,
-    unsupported_dates,
-)
 
 
 @dataclass(frozen=True)
@@ -89,9 +89,9 @@ def _local_qids(prepared, claim):
     }
 
 
-def _support(writer, prepared, claim, run_qid=None):
+def _support(serializer, prepared, claim, run_qid=None):
     return prepare_support(
-        writer,
+        serializer,
         claim.claim,
         local_qids=_local_qids(prepared, claim),
         artifact_qids=prepared.artifact_qids,
@@ -99,7 +99,7 @@ def _support(writer, prepared, claim, run_qid=None):
     )
 
 
-def _guard_claim(writer, prepared, selected):
+def _guard_claim(serializer, prepared, selected):
     """Keep intrinsic claim admission independent of persisted approval."""
     source = next(
         source
@@ -123,7 +123,7 @@ def _guard_claim(writer, prepared, selected):
         if isinstance(ref, ArtifactRef):
             return prepared.artifact_qids[ref.sha1]
         if isinstance(ref, VocabRef):
-            return writer.items[ref.key]
+            return serializer.items[ref.key]
         raise ApplicationRefused("unverified entity reference")
 
     if self_references(batch, resolve):
@@ -132,7 +132,7 @@ def _guard_claim(writer, prepared, selected):
         )
     # Exercise judgement/process serialization before any metadata is created.
     # This concrete dummy QID is never written or retained as a binding.
-    _support(writer, prepared, selected, "Q1")
+    _support(serializer, prepared, selected, "Q1")
 
 
 def _authority(registry, prepared):
@@ -198,7 +198,7 @@ def _reviewed_scope(prepared):
     return result
 
 
-def _plan(writer, prepared, generation):
+def _plan(serializer, client, prepared, generation):
     claims = {}
     for claim in prepared.claims:
         decision = claim.decision.model_dump(mode="json")
@@ -206,7 +206,7 @@ def _plan(writer, prepared, generation):
             claim_id=claim_application_id(decision),
             decision=decision,
             roles=tuple(role.model_dump(mode="json") for role in claim.roles),
-            support=_support(writer, prepared, claim, "Q1")
+            support=_support(serializer, prepared, claim, "Q1")
             .model_copy(update={"process": None})
             .model_dump(mode="json"),
         )
@@ -260,7 +260,7 @@ def _plan(writer, prepared, generation):
             ),
         }
     )
-    validate_run_statements(writer.client, record)
+    validate_run_statements(client, record)
     return ApplicationPlan(
         plan_id=plan_id,
         deployment_id=generation.deployment_id,
@@ -346,12 +346,12 @@ def apply_reviewed_claims(
     )
     if _reviewed_scope(fresh) != expected:
         raise ReviewRefused("claim review changed after preparation")
-    writer = BatchWriter(client, record_dir=record_dir)
+    serializer = ClaimSerializer(*client.vocabulary())
     with pin_claim_review(store, fresh):
         generation = _authority(registry, fresh)
         for claim in fresh.claims:
-            _guard_claim(writer, fresh, claim)
-        plan = _plan(writer, fresh, generation)
+            _guard_claim(serializer, fresh, claim)
+        plan = _plan(serializer, client, fresh, generation)
         existing = registry.application_plan(plan.plan_id)
         if existing is not None:
             if not same_reviewed_scope(existing, plan):
@@ -402,7 +402,7 @@ def apply_reviewed_claims(
                             run_qid = _process_item(
                                 client, registry, plan, reference
                             )
-                        process = _support(writer, fresh, current, run_qid)
+                        process = _support(serializer, fresh, current, run_qid)
                         payload = payload.model_copy(
                             update={"process": process.process}
                         )

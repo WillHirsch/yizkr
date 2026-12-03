@@ -51,7 +51,7 @@ from yizkr.core.config import USER_AGENT, Config
 from yizkr.core.instance import clear_contents
 from yizkr.core.wiki import WikiClient
 from yizkr.model.schema import load_acceptance
-from yizkr.pipeline import writer
+from yizkr.pipeline import claim_statements
 from yizkr.pipeline.registrar import register_artifact
 
 from .live_lock import hold_for_session
@@ -76,7 +76,7 @@ def legacy_spouse_writes() -> Iterator[None]:
     is still refused."""
     lifted = replace(load_acceptance(), retired=frozenset())
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(writer, "load_acceptance", lambda: lifted)
+        patch.setattr(claim_statements, "load_acceptance", lambda: lifted)
         yield
 
 
@@ -90,7 +90,7 @@ def curator_event_writes() -> Iterator[None]:
     the export, the site's undated deaths, reconcile). Only those two
     rules are lifted: every other rule of deaths and births still holds."""
     lifted = (f"[{VITAL_KIND}]", f"[{VITAL_SUBJECT}]")
-    vital = writer.vital_problems
+    vital = claim_statements.vital_problems
 
     def problems(batch, acceptance=None):
         found = {}
@@ -101,7 +101,7 @@ def curator_event_writes() -> Iterator[None]:
         return found
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(writer, "vital_problems", problems)
+        patch.setattr(claim_statements, "vital_problems", problems)
         yield
 
 

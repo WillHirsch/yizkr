@@ -41,6 +41,7 @@ from tests.unit.test_places import (
     statements,
 )
 from yizkr.claims import ArtifactRef
+from yizkr.pipeline.claim_statements import ClaimSerializer
 from yizkr.pipeline.evidence_pages import evidence_page
 from yizkr.pipeline.places import (
     PRESENT,
@@ -530,7 +531,9 @@ def test_the_source_block_is_the_writer_s(written, printed):
     found = record_only(printed=printed)
     write_link(writer, child, parent, found, artifact, Runs(wiki))
     (statement,) = statements(wiki, child)
-    expected = writer._source_block(artifact, found.source())
+    expected = ClaimSerializer(writer.properties, writer.items).source_block(
+        artifact, found.source()
+    )
     assert writer._reference_key(
         statement.references.references[0]
     ) == writer._reference_key(expected)

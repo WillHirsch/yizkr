@@ -25,6 +25,7 @@ from tests.fixtures.confirmed import confirmed
 from tests.fixtures.identity import joined, mapped, write_mapped
 from tests.unit.test_pipeline import ITEMS, PROPERTIES, FakeWiki
 from yizkr.claims import ClaimBatch, validate_against_manifest
+from yizkr.pipeline.claim_statements import ClaimSerializer
 from yizkr.pipeline.review import claim_id
 from yizkr.pipeline.writer import TEXT_LIMIT, BatchWriter
 
@@ -1459,7 +1460,9 @@ class TestMoreKinds:
         curated = BatchWriter._item_claim(
             NOTE_PROPERTIES["instance_of"], NOTE_ITEMS["organization"]
         )
-        curated.references = BatchWriter(wiki)._references("Q23")
+        curated.references = (
+            ClaimSerializer(*wiki.vocabulary()).references("Q23").references()
+        )
         BatchWriter._append(item, curated, beside_equal=True)
         kinds = item.claims.claims[NOTE_PROPERTIES["instance_of"]]
         kinds.insert(0, kinds.pop())

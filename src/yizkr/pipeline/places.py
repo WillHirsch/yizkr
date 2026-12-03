@@ -88,6 +88,7 @@ from yizkr.claims import (
     QidRef,
     Qualifier,
     SourceReference,
+    VocabRef,
 )
 from yizkr.core.config import Config
 from yizkr.core.provenance import (
@@ -101,6 +102,7 @@ from yizkr.core.write_recovery import (
     CreationRegistry,
     write_existing,
 )
+from yizkr.pipeline.claim_statements import ClaimSerializer
 from yizkr.pipeline.evidence_pages import EvidencePages
 from yizkr.pipeline.extract import scan_json_objects
 from yizkr.pipeline.gedcom import UNDETERMINED
@@ -1072,10 +1074,14 @@ def write_link(
     with the container's evidence as its excerpt, on its page where the
     transcription gives one (StatedLink.source), and inferred from the
     run item, each in a reference block of its own, at normal rank,
-    through `writer` (a writer.BatchWriter, whose statement matching,
-    source block and reference comparison it uses). `run_item()` gives
-    the run item's QID, and is called only when something is to be
-    written.
+    through `writer` (a writer.BatchWriter, whose vocabulary, statement
+    matching and reference comparison it uses). Its time qualifiers and
+    its source block are built as a claim's are
+    (yizkr.pipeline.claim_statements); a qualifier's item value names a
+    vocabulary item or an item by its QID, and one naming a local entity
+    or an artifact raises ValueError before anything is read or
+    written. `run_item()` gives the run item's QID, and is called only
+    when something is to be written.
 
     Returns PRESENT, writing nothing, when a statement of the same value
     and qualifiers already records the link: for a link a claim gives,
@@ -1091,20 +1097,27 @@ def write_link(
     from wikibaseintegrator.datatypes import Item
     from wikibaseintegrator.models import Reference, References
 
-    from yizkr.pipeline.writer import WriteResult
-
     properties = writer.properties
+    serializer = ClaimSerializer(properties, writer.items)
+
+    def resolve(ref) -> str:
+        if isinstance(ref, VocabRef):
+            return writer.items[ref.key]
+        if isinstance(ref, QidRef):
+            return ref.qid
+        raise ValueError(
+            "a place link's qualifier names a local entity or an artifact, "
+            "which the place pass resolves to no item"
+        )
+
     claim = Item(prop_nr=properties["part_of"], value=parent)
-    result = WriteResult(run_qid="")
     for qualifier in link.qualifier_models():
         claim.qualifiers.add(
-            writer._to_wbi_claim(
-                qualifier.property, qualifier.value, result, artifact
-            )
+            serializer.snak(qualifier.property, qualifier.value, resolve)
         )
     existing = writer._find_matching_statement(child, claim)
     source = link.source()
-    stated = writer._source_block(artifact, source)
+    stated = serializer.source_block(artifact, source)
     if existing is not None and (
         writer._reference_key(stated)
         in {

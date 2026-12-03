@@ -203,12 +203,12 @@ Per batch, the writer:
      judgement note, where it gives one, beside it in this run block
      (ADR-0035 §4): `judgement`, the item of the note's category, and
      `judgement_note`, its sentence, in NFC, on one line, cleaned up and
-     cut to TEXT_LIMIT as a locator is (_locator_text), so a long note
+     cut to TEXT_LIMIT as a locator is (locator_text), so a long note
      never refuses its claim. A note is never in the `stated in` block,
      never a qualifier, never on the run item. A note whose sentence holds
      nothing the instance keeps, or a character Python's Unicode tables do
      not know (below), is left out, with a warning, and its claim written
-     without it (_sent_note). A curated claim has no run block, and so no
+     without it (sent_note). A curated claim has no run block, and so no
      note;
 4. when a statement with the same property, value, AND qualifiers
    already exists, the claim is recorded on that statement rather than
@@ -220,7 +220,7 @@ Per batch, the writer:
    string, external-id and monolingual text values and qualifiers, and
    its source block's page number, printed page number, region and
    excerpt, which also go on one line and cleaned up as the instance
-   gives them back (`_locator_text`). So a claim whose text the batch
+   gives them back (`locator_text`). So a claim whose text the batch
    gives in another form, such as the decomposed form (NFD), finds the
    statement written for it. The claim's source block, `stated in` with
    its page number, printed page number, region and excerpt, is compared
@@ -395,7 +395,7 @@ before it are written:
 * a reference's page number, printed page number and region only place
   the claim in its source, as its excerpt only helps a reader check it
   there, so each is put on one line, cleaned up and cut to the limit
-  rather than refused (`_locator_text`; one holding a character Python's
+  rather than refused (`locator_text`; one holding a character Python's
   Unicode tables do not know refuses its claim, as below): whitespace at
   either end goes, a line break inside becomes " | ", visibly, a tab a
   space, and each other character the instance cleans up U+FFFD, as the
@@ -466,30 +466,15 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from yizkr.claims import (
-    MISSING_SUBJECT_EXCERPT,
     ArtifactRef,
-    Claim,
     ClaimBatch,
-    CoordinateValue,
     EntityRecord,
     EntityRef,
-    ExternalIdValue,
     ItemValue,
     JudgementNote,
     LocalRef,
-    MonolingualValue,
     QidRef,
-    QuantityValue,
-    SourceReference,
-    StringValue,
-    TimeValue,
-    UnknownValue,
     VocabRef,
-    confirmed_kind,
-    load_vocabulary,
-    source_support_locators,
-    subject_policy,
-    vital_problems,
     widowhood_review_notes,
 )
 from yizkr.core.dates import UnsupportedDate
@@ -503,6 +488,19 @@ from yizkr.core.write_recovery import (
 )
 from yizkr.model.schema import load_acceptance
 from yizkr.pipeline.claim_naming import claim_id
+from yizkr.pipeline.claim_statements import (
+    REFUSAL_REASONS,
+    ClaimSerializer,
+    local_refs,
+    pre_plan_refusals,
+    self_references,
+    sent_note,
+    unnamed_entities,
+    unsupported_dates,
+)
+
+# re-exported: tests of the subject rules import it from here
+from yizkr.pipeline.claim_statements import subject_refusal as subject_refusal
 from yizkr.pipeline.review import (
     entity_records,
     unapproved_depicts,
@@ -520,31 +518,14 @@ from yizkr.pipeline.text_storage import WHITESPACE_RUN as _WHITESPACE_RUN
 from yizkr.pipeline.text_storage import cleaned_up as _cleaned_up
 from yizkr.pipeline.text_storage import cut_text as _cut
 from yizkr.pipeline.text_storage import listed as _listed
-from yizkr.pipeline.text_storage import locator_text as _locator_text
 from yizkr.pipeline.text_storage import stored_string as _stored_string
 from yizkr.pipeline.text_storage import term_text as _term_text
-from yizkr.pipeline.text_storage import text_faults as _faults
 from yizkr.pipeline.text_storage import unknown_fault as _unknown_fault
 
 if TYPE_CHECKING:
     from yizkr.pipeline.clustering import IdentityMap
     from yizkr.pipeline.registrar import RegistrationFlag
 
-# why the writer refuses a claim whole, in the order it looks for each
-# (the module docstring): its property, or a qualifier's, is retired or a
-# reference property (ADR-0036, ADR-0035 §4); its subject breaks the
-# subject rules (ADR-0035 §3.4, ADR-0039 §2); a text of it is one the
-# instance cannot hold as it is, its own, a locator's or a mentioned
-# entity's label; it names an entity the side rule blocks (ADR-0010); an
-# item value of it is its subject's item (ADR-0035 §3.5)
-REFUSAL_REASONS = (
-    "retired_or_reference_property",
-    "vital_rule",
-    "subject_rule",
-    "text",
-    "side_rule",
-    "self_reference",
-)
 # what the label of a media object's item ends with when a registered
 # artifact holds the media object's title (media_object_label)
 MEDIA_OBJECT_TAG = " [media object]"
@@ -561,8 +542,6 @@ _RUN_LABEL_MAP = re.compile(r"^extraction run \S+ map ([0-9a-f]{12}) ")
 # the content tag registration gives a label another item holds: " [", the
 # first 8 hex digits of the media's SHA-1, "]" (yizkr.pipeline.registrar)
 _CONTENT_TAG = re.compile(r" \[[0-9a-f]{8}\]")
-# an item's QID, as a ref names it (self_references)
-_QID = re.compile(r"Q[1-9][0-9]*")
 
 
 class UnapprovedDepictsError(ValueError):
@@ -591,33 +570,6 @@ def _snak_type(snak) -> str:
     unknown value) or "novalue"."""
     kind = getattr(snak, "snaktype", None)
     return getattr(kind, "value", kind) or "value"
-
-
-@functools.lru_cache(maxsize=1)
-def _datatypes() -> dict[str, str]:
-    """Each manifest property's datatype, by key."""
-    return load_vocabulary()[0]
-
-
-def unsupported_dates(batch: ClaimBatch) -> list[str]:
-    """Each date of `batch` the project does not support (ADR-0034), a
-    claim's value or a qualifier's: the claim's id and property, which
-    part holds it (its value, or the qualifier by its property) and the
-    reason (``TimeValue.problem``). An unknown value has no date, so it
-    has none."""
-    found = []
-    for claim in batch.claims:
-        parts = [("its value", claim.value)]
-        parts.extend(
-            (f"its {q.property} qualifier", q.value) for q in claim.qualifiers
-        )
-        for part, value in parts:
-            if isinstance(value, TimeValue) and (problem := value.problem()):
-                found.append(
-                    f"claim {claim_id(claim)} ({claim.property}), {part}: "
-                    f"{problem}"
-                )
-    return found
 
 
 def other_identity_maps(
@@ -777,16 +729,6 @@ def _hint_text(text: str) -> str:
     return _cleaned_up(
         _WHITESPACE_RUN.sub(" ", _stored_string(text)).strip(" ")
     )
-
-
-def _value_text(value) -> str | None:
-    """The text of a string, external-id or monolingual text value in the
-    form the writer sends it in (_stored_string); None for other values."""
-    if isinstance(value, StringValue | ExternalIdValue):
-        return _stored_string(value.value)
-    if isinstance(value, MonolingualValue):
-        return _stored_string(value.value.text)
-    return None
 
 
 def source_descriptor(
@@ -1085,310 +1027,6 @@ class _FoundLabels:
         return self._titles.get(title, [])
 
 
-def local_refs(claim: Claim) -> list[LocalRef]:
-    """The local refs of `claim`, in the order the writer resolves them:
-    its subject, its value, then its qualifiers' values."""
-    refs = [claim.subject]
-    if isinstance(claim.value, ItemValue):
-        refs.append(claim.value.value)
-    refs.extend(
-        qualifier.value.value
-        for qualifier in claim.qualifiers
-        if isinstance(qualifier.value, ItemValue)
-    )
-    return [ref for ref in refs if isinstance(ref, LocalRef)]
-
-
-def unnamed_entities(
-    batch: ClaimBatch, records: Mapping[str, EntityRecord]
-) -> dict[str, list[str]]:
-    """The local ids of the entities the writer can neither find nor
-    mint an item for, each with the characters Python's Unicode tables
-    do not know that its label holds (unknown_characters): the
-    instance may keep such a label in another form, so a re-run would
-    not find the item by it. A local id's label is its manifest
-    record's when it has one without an approved equivalence (one
-    with an equivalence names its item by QID), and otherwise that of
-    each ref to the id in the batch, any of which may be the first the
-    writer resolves. `records` is the batch's manifest (entity_records)."""
-    unnamed: dict[str, list[str]] = {}
-    for record in records.values():
-        unknown = unknown_characters(record.label)
-        if unknown and not record.qid:
-            unnamed[record.id] = unknown
-    for claim in batch.claims:
-        for ref in local_refs(claim):
-            if ref.local_id not in records:
-                unknown = unknown_characters(ref.label or "")
-                if unknown:
-                    known = unnamed.setdefault(ref.local_id, [])
-                    known.extend(c for c in unknown if c not in known)
-    return unnamed
-
-
-def subject_refusal(
-    claim: Claim,
-    placed: Mapping[str, Collection[str]],
-    resolved: Collection[str] = (),
-    subject_kind: str | None = None,
-    confirmed: str | None = None,
-) -> tuple[str, str] | None:
-    """Apply shared semantic policy, then explicit writer boundary checks.
-
-    Only an eligible placed subject needs a registered artifact here. Check
-    that before its excerpt, retaining the useful first refusal when both are
-    missing. Required excerpts must remain nonblank after the writer's storage
-    normalization; captions need no excerpt and source self-claims need none.
-    """
-    decision = subject_policy(
-        claim, load_acceptance(), placed, subject_kind, confirmed
-    )
-    if decision.registration_rule and claim.subject.sha1 not in resolved:
-        return (
-            "no item carries its subject's media SHA-1",
-            decision.registration_rule,
-        )
-    problem = decision.problem
-    # Raw presence was checked by the shared policy. Only the writer knows
-    # whether that text survives the instance's normalization.
-    if (
-        problem is None
-        and decision.requires_excerpt
-        and not _locator_text(claim.source.transcription_excerpt.text)
-    ):
-        problem = MISSING_SUBJECT_EXCERPT
-    return (problem.message, problem.rule) if problem is not None else None
-
-
-def pre_plan_refusals(
-    batch: ClaimBatch,
-    unnamed: Mapping[str, list[str]],
-    placed: Mapping[str, Collection[str]] | None = None,
-    resolved: Collection[str] = (),
-) -> dict[int, tuple[str, str]]:
-    """The claims of `batch` the writer refuses, by their place in the
-    batch, each with its reason (REFUSAL_REASONS) and the warning that
-    names it by its claim id and property and says why (the module
-    docstring):
-
-    * a claim of a property the manifest marks retired (`spouse`,
-      ADR-0036), which takes no new claim, or of a reference property
-      (`stated_in`, the judgement note's), which is written only in a
-      statement's references (ADR-0035 §4), as the claim's property or a
-      qualifier's: validation refuses both, and `yizkr write` takes a
-      batch without validating it (`retired_or_reference_property`);
-    * a claim the rules of deaths and births on the person refuse
-      (claims.vital_problems, ADR-0040): a reference to a `birth` or
-      `death` entity, which only a curator makes; an unknown value where
-      it is not taken, with a bound, or with no excerpt; a death or birth
-      property on a subject that is no person; `parentage` on a property
-      that is no parent's or child's; a union `ended_by_death_of` someone
-      who is neither of its couple; a value
-      naming a person the entity manifest leaves out (`vital_rule`);
-    * a subject the subject rules refuse (subject_refusal, with `placed`,
-      the artifacts given as each source's placed media, and
-      `resolved`, the artifact SHA-1s an item carries): an artifact
-      subject on a property that takes none, a caption whose subject is
-      no artifact this write is given as placed by its source, a claim of a
-      placed-subject property with any other subject, a claim of a
-      document-subject property whose subject is of no form it takes, and
-      one about an artifact other than its source with no excerpt
-      (ADR-0035 §3.4, ADR-0039 §2, §10): the statement would go on the
-      wrong item, or stand on no passage (`subject_rule`);
-    * a claim whose own text the instance cannot hold as it is: for
-      each of its texts, its value or a qualifier's, what keeps the
-      instance from holding it in the form the writer sends it in
-      (_faults): its length, a line break or a tab, whitespace at
-      either end, a control character or a noncharacter the instance
-      changes into U+FFFD, a character Python's Unicode tables do not
-      know (unknown_characters);
-    * a claim whose source block's page number, printed page
-      number, region or excerpt holds a character Python's Unicode
-      tables do not know: the instance may keep the block in another
-      form, and a re-run would add it again beside the first; or one
-      whose source part locator, its source's or its circumstance's,
-      has any fault _faults finds, as a locator is never cut or
-      cleaned up (claims.source_support_locators);
-    * a claim that mentions an entity whose label keeps the writer
-      from finding or minting its item (`unnamed`, from unnamed_entities).
-
-    The last three are each a `text` refusal.
-
-    The warning quotes none of the texts."""
-    acceptance = load_acceptance()
-    kinds = {entity.id: entity.kind for entity in batch.entities}
-    records = {entity.id: entity for entity in batch.entities}
-    vital = vital_problems(batch, acceptance)
-    refusals = {}
-    for index, claim in enumerate(batch.claims):
-        uses = [
-            ("its property", claim.property),
-            *(
-                (f"its {qualifier.property} qualifier", qualifier.property)
-                for qualifier in claim.qualifiers
-            ),
-        ]
-        misused = [
-            f"{where} is retired and takes no claim (ADR-0036)"
-            if prop in acceptance.retired
-            else f"{where} is a reference property, written only in a "
-            f"statement's references (ADR-0035 §4)"
-            for where, prop in uses
-            if prop in acceptance.retired or prop in acceptance.references
-        ]
-        if misused:
-            refusals[index] = (
-                "retired_or_reference_property",
-                f"claim {claim_id(claim)} ({claim.property}) is "
-                f"refused, and nothing of it is written: "
-                f"{'; '.join(misused)}",
-            )
-            continue
-        if index in vital:
-            refusals[index] = (
-                "vital_rule",
-                f"claim {claim_id(claim)} ({claim.property}) is refused, "
-                f"and nothing of it is written: "
-                f"{'; '.join(p.split(': ', 1)[-1] for p in vital[index])}",
-            )
-            continue
-        subject = claim.subject
-        refusal = subject_refusal(
-            claim,
-            placed or {},
-            resolved,
-            kinds.get(subject.local_id, subject.instance_of)
-            if isinstance(subject, LocalRef)
-            else None,
-            confirmed_kind(claim, records),
-        )
-        if refusal is not None:
-            reason, rule = refusal
-            refusals[index] = (
-                "subject_rule",
-                f"claim {claim_id(claim)} ({claim.property}) is "
-                f"refused, and nothing of it is written: {reason} ({rule})",
-            )
-            continue
-        texts = [("its value", claim.value)]
-        texts.extend(
-            (f"its {qualifier.property} qualifier", qualifier.value)
-            for qualifier in claim.qualifiers
-        )
-        faults = [
-            f"{where} {fault}"
-            for where, value in texts
-            for fault in _faults(_value_text(value) or "")
-        ]
-        source = claim.source
-        locators = [
-            ("its page number", source.page_number),
-            ("its printed page number", source.printed_page_number),
-            (
-                "its region",
-                source.region.as_wikibase_string() if source.region else None,
-            ),
-            (
-                "its excerpt",
-                source.transcription_excerpt.text
-                if source.transcription_excerpt
-                else None,
-            ),
-        ]
-        stated = claim.circumstance_source
-        if stated is not None:
-            locators += [
-                ("its circumstance's page number", stated.page_number),
-                (
-                    "its circumstance's printed page number",
-                    stated.printed_page_number,
-                ),
-                (
-                    "its circumstance's excerpt",
-                    stated.transcription_excerpt.text
-                    if stated.transcription_excerpt
-                    else None,
-                ),
-            ]
-        faults.extend(
-            f"{where} {_unknown_fault(unknown)}"
-            for where, text in locators
-            if (unknown := unknown_characters(text or ""))
-        )
-        for supported in (source, stated):
-            if supported is not None and supported.support is not None:
-                faults.extend(
-                    f"its source-part locator {fault}"
-                    for text in source_support_locators(supported.support)
-                    for fault in _faults(text)
-                )
-        faults.extend(
-            f"it mentions entity {local_id!r}, whose label "
-            f"{_unknown_fault(unnamed[local_id])}, so that no item is "
-            f"found or made by it"
-            for local_id in dict.fromkeys(
-                ref.local_id
-                for ref in local_refs(claim)
-                if ref.local_id in unnamed
-            )
-        )
-        if faults:
-            refusals[index] = (
-                "text",
-                f"claim {claim_id(claim)} ({claim.property}) is "
-                f"refused, and nothing of it is written: "
-                f"{'; '.join(faults)}. A cut or any other change would "
-                f"alter what the source says",
-            )
-    return refusals
-
-
-def self_references(
-    batch: ClaimBatch,
-    item_of: Callable[[EntityRef | ArtifactRef], str | None],
-    skip: Collection[int] = (),
-) -> dict[int, str]:
-    """The claims of `batch` whose item value, the claim's own or a
-    qualifier's, is the item its subject resolves to, by their place in
-    the batch, each with the warning that names it by its claim id and
-    property and says which of its values names that item (the module
-    docstring). `item_of` gives the item a ref resolves to, as a QID or,
-    for a cluster of the identity map whose item is not found, a key of
-    the cluster; None when it cannot tell, which matches nothing. The
-    claims at the places `skip`, refused already, are not read."""
-    found = {}
-    for index, claim in enumerate(batch.claims):
-        if index in skip:
-            continue
-        subject = item_of(claim.subject)
-        if subject is None:
-            continue
-        values = [("its value", claim.value)]
-        values.extend(
-            (f"its {qualifier.property} qualifier", qualifier.value)
-            for qualifier in claim.qualifiers
-        )
-        named = [
-            where
-            for where, value in values
-            if isinstance(value, ItemValue) and item_of(value.value) == subject
-        ]
-        if named:
-            shown = (
-                subject
-                if _QID.fullmatch(subject)
-                else "its cluster's item in the identity map"
-            )
-            found[index] = (
-                f"claim {claim_id(claim)} ({claim.property}) is refused, "
-                f"and nothing of it is written: {' and '.join(named)} "
-                f"{'names' if len(named) == 1 else 'name'} its subject's "
-                f"item ({shown}), and no statement has its own subject as "
-                f"its value (ADR-0035 §3.5)"
-            )
-    return found
-
-
 def side_label(
     label: str, kind: str | None, joins: Callable[[str], bool]
 ) -> tuple[str, bool]:
@@ -1432,19 +1070,6 @@ def _hint_sent(text: str) -> str:
     if len(hint) > TEXT_LIMIT or unknown_characters(hint):
         return ""
     return hint
-
-
-def _sent_note(note: JudgementNote | None) -> str:
-    """A judgement note's sentence as the writer sends it in its run
-    block (_locator_text), or "" when it sends no note: none is given, or
-    the sentence holds nothing the instance keeps, or a character Python's
-    Unicode tables do not know (unknown_characters), which the instance
-    may keep in another form, so that a re-run would add the block again.
-    A note left out never refuses its claim or its entity's kind (ADR-0035
-    §4); write_batch warns of each before its first write."""
-    if note is None or unknown_characters(note.text):
-        return ""
-    return _locator_text(note.text)
 
 
 def _run_terms(batch: ClaimBatch, identity_hash: str = "") -> tuple[str, str]:
@@ -1611,6 +1236,9 @@ class BatchWriter:
         self.process_records = tuple(process_records)
         self.run_settings = dict(run_settings or {})
         self.properties, self.items = client.vocabulary()
+        # a claim's statement and references, and a kind's references,
+        # in the vocabulary read (yizkr.pipeline.claim_statements)
+        self._serializer = ClaimSerializer(self.properties, self.items)
         self._entity_cache: dict[str, object] = {}
         # entity manifest of the batch being written (ADR-0007):
         # local_id -> EntityRecord; set per write_batch call
@@ -1943,10 +1571,11 @@ class BatchWriter:
         gains (step 5 of the module docstring): stated in the artifact of
         the claim whose ref gives it, and inferred from the run, with the
         entity's judgement note on its kind, if any, in the run block
-        (_references). The one place an entity's kind is referenced."""
-        return self._references(
+        (ClaimSerializer.references). The one place an entity's kind is
+        referenced."""
+        return self._serializer.references(
             artifact_qid=artifact_qid, run_qid=run_qid, note=note
-        )
+        ).references()
 
     def _cluster_item(self, placement: _Placement) -> str | None:
         """The cluster's recorded QID, unaffected by its current terms.
@@ -2441,232 +2070,6 @@ class BatchWriter:
 
         return Item(prop_nr=pid, value=qid)
 
-    def _to_wbi_claim(
-        self,
-        prop_key: str,
-        value,
-        result: WriteResult,
-        source_artifact_qid: str | None,
-        *,
-        resolve=None,
-    ):
-        from wikibaseintegrator.datatypes import (
-            ExternalID,
-            GlobeCoordinate,
-            Item,
-            MonolingualText,
-            Quantity,
-            String,
-            Time,
-        )
-
-        pid = self.properties[prop_key]
-        if isinstance(value, ItemValue):
-            return Item(
-                prop_nr=pid,
-                value=(
-                    resolve(value.value)
-                    if resolve is not None
-                    else self._resolve_ref(
-                        value.value, result, source_artifact_qid
-                    )
-                ),
-            )
-        # text, a claim's value or a qualifier's, goes in the form the
-        # instance keeps it in, the form a statement is compared in
-        # (_stored_string)
-        if isinstance(value, StringValue):
-            return String(prop_nr=pid, value=_stored_string(value.value))
-        if isinstance(value, ExternalIdValue):
-            return ExternalID(prop_nr=pid, value=_stored_string(value.value))
-        if isinstance(value, MonolingualValue):
-            return MonolingualText(
-                prop_nr=pid,
-                text=_stored_string(value.value.text),
-                language=value.value.language,
-            )
-        if isinstance(value, TimeValue):
-            wikibase = value.to_wikibase()
-            return Time(
-                prop_nr=pid,
-                time=wikibase["time"],
-                precision=wikibase["precision"],
-                calendarmodel=wikibase["calendarmodel"],
-            )
-        if isinstance(value, CoordinateValue):
-            return GlobeCoordinate(
-                prop_nr=pid,
-                latitude=value.latitude,
-                longitude=value.longitude,
-                precision=value.precision or 0.0001,
-            )
-        if isinstance(value, QuantityValue):
-            return Quantity(prop_nr=pid, amount=value.to_wikibase()["amount"])
-        if isinstance(value, UnknownValue):
-            # Wikibase's "some value": the source states one, not which
-            # (ADR-0040 §2.2); validation lets only an item or a time
-            # property (burial_place, date_of_death) take it
-            from wikibaseintegrator.wbi_enums import WikibaseSnakType
-
-            unknown = {"time": Time, "wikibase-item": Item}.get(
-                _datatypes().get(prop_key)
-            )
-            if unknown is None:
-                raise TypeError(
-                    f"property {prop_key!r} takes no unknown value"
-                )
-            return unknown(
-                prop_nr=pid, snaktype=WikibaseSnakType.UNKNOWN_VALUE
-            )
-        raise TypeError(f"unhandled value {value!r}")
-
-    def _references(
-        self,
-        artifact_qid: str,
-        run_qid: str | None = None,
-        claim: Claim | None = None,
-        note: JudgementNote | None = None,
-    ):
-        """A statement's reference blocks (ADR-0003): its source block,
-        `stated in` the artifact with the claim's locators and excerpt; its
-        run block, `inferred from extraction run` the run item with the
-        judgement note `note`, if any (_note_snaks); and, for a claim whose
-        sourcing circumstance its source states of its own making
-        (`Claim.circumstance_source`, ADR-0008), a second source block,
-        `stated in` the same artifact with the locators and excerpt of that
-        statement. A dry run's placeholder run item gives no run block."""
-        from wikibaseintegrator.datatypes import Item
-        from wikibaseintegrator.models import Reference, References
-
-        references = References()
-        references.add(
-            self._source_block(
-                artifact_qid, claim.source if claim is not None else None
-            )
-        )
-        # dry-run mints no run item; its placeholder cannot be referenced
-        if run_qid is not None and re.fullmatch(r"Q[1-9]\d*", run_qid):
-            run_ref = Reference()
-            run_ref.add(
-                Item(
-                    prop_nr=self.properties["inferred_from_extraction_run"],
-                    value=run_qid,
-                )
-            )
-            for snak in self._note_snaks(note):
-                run_ref.add(snak)
-            references.add(run_ref)
-        if claim is not None and claim.circumstance_source is not None:
-            references.add(
-                self._source_block(artifact_qid, claim.circumstance_source)
-            )
-        return references
-
-    def _source_block(
-        self, artifact_qid: str, source: SourceReference | None = None
-    ):
-        """A statement's source block (ADR-0003): `stated in` the artifact
-        with the page number, printed page number, region and excerpt
-        `source` gives, if any, and a `source part locator` for each record
-        of its support (claims.source_support_locators), never cut: one
-        over TEXT_LIMIT raises ValueError."""
-        from wikibaseintegrator.datatypes import Item, MonolingualText, String
-        from wikibaseintegrator.models import Reference
-
-        source_ref = Reference()
-        source_ref.add(
-            Item(prop_nr=self.properties["stated_in"], value=artifact_qid)
-        )
-        # the page numbers, the region and the excerpt only place the claim
-        # in its source and help a reader check it there: each goes in NFC,
-        # on one line, cleaned up as the instance gives it back and cut to
-        # what the instance holds, never failing the write (one holding a
-        # character Python's Unicode tables do not know has refused its
-        # claim before: pre_plan_refusals), and one of whitespace alone is
-        # left out (_locator_text)
-        page = _locator_text(source.page_number or "") if source else ""
-        if page:
-            source_ref.add(
-                String(prop_nr=self.properties["page_number"], value=page)
-            )
-        # the page number printed on that page, beside the physical one,
-        # where the extractor read it from the transcription's record
-        printed = (
-            _locator_text(source.printed_page_number or "") if source else ""
-        )
-        if printed:
-            source_ref.add(
-                String(
-                    prop_nr=self.properties["printed_page_number"],
-                    value=printed,
-                )
-            )
-        if source is not None and source.region:
-            source_ref.add(
-                String(
-                    prop_nr=self.properties["relative_position_within_image"],
-                    value=_locator_text(source.region.as_wikibase_string()),
-                )
-            )
-        excerpt = source.transcription_excerpt if source else None
-        text = _locator_text(excerpt.text) if excerpt else ""
-        if excerpt and text:
-            source_ref.add(
-                MonolingualText(
-                    prop_nr=self.properties["transcription_excerpt"],
-                    text=text,
-                    language=excerpt.language,
-                )
-            )
-        if source is not None and source.support is not None:
-            for locator in source_support_locators(source.support):
-                if len(locator) > TEXT_LIMIT:
-                    raise ValueError("source-part locator cannot be truncated")
-                source_ref.add(
-                    String(
-                        prop_nr=self.properties["source_part_locator"],
-                        value=locator,
-                    )
-                )
-        return source_ref
-
-    def _note_snaks(self, note: JudgementNote | None) -> list:
-        """The snaks of a judgement note in its run block (ADR-0035 §4):
-        `judgement`, the item of its category, and `judgement_note`, its
-        sentence as the writer sends a locator (_locator_text: in NFC, on
-        one line, cleaned up, and cut to TEXT_LIMIT with the digest of the
-        whole). None for no note, for one the writer leaves out
-        (_sent_note), and for one whose terms the vocabulary lacks
-        (_note_terms_missing)."""
-        from wikibaseintegrator.datatypes import Item, String
-
-        text = _sent_note(note)
-        if not text or self._note_terms_missing(note):
-            return []
-        return [
-            Item(
-                prop_nr=self.properties["judgement"],
-                value=self.items[f"judgement_{note.category}"],
-            ),
-            String(prop_nr=self.properties["judgement_note"], value=text),
-        ]
-
-    def _note_terms_missing(self, note: JudgementNote) -> list[str]:
-        """The keys a judgement note is written with that the instance's
-        vocabulary lacks: `judgement`, `judgement_note` and the item of
-        its category. A note with one is left out, as a kind the
-        vocabulary lacks is (write_batch warns once before its first
-        write)."""
-        return [
-            key
-            for key, terms in (
-                ("judgement", self.properties),
-                ("judgement_note", self.properties),
-                (f"judgement_{note.category}", self.items),
-            )
-            if key not in terms
-        ]
-
     # -- extraction-run item -------------------------------------------------
 
     def _other_maps(self) -> list[str]:
@@ -2847,7 +2250,7 @@ class BatchWriter:
         (ADR-0002), never be swallowed by a bare-value match.
 
         The claim's text, in its value and qualifiers, is in NFC as
-        `_to_wbi_claim` builds it, the form the instance gives a
+        `ClaimSerializer.statement` builds it, the form the instance gives a
         statement's text back in (_stored_string), so text the batch
         gives in another form still equals the statement written for it.
         """
@@ -2928,7 +2331,8 @@ class BatchWriter:
         matches gains (step 4 of the module docstring); none when the
         claim is already recorded there.
 
-        `references` are the claim's blocks as `_references` builds them,
+        `references` are the claim's blocks in the order
+        ReferenceBlocks.references gives them (ClaimSerializer.references):
         its source block first, then its run block, if any, then the block
         of the statement its sourcing circumstance stands on, if any. Each is
         compared whole with the statement's blocks: the source block's
@@ -3218,7 +2622,10 @@ class BatchWriter:
             # run's noted block, in whatever order the batch gave them (the
             # run block rule of step 4 of the module docstring)
             for kind, type_hint, artifact_qid, note in sorted(
-                witnesses, key=lambda witness: not self._note_snaks(witness[3])
+                witnesses,
+                key=lambda witness: (
+                    not self._serializer.note_snaks(witness[3])
+                ),
             ):
                 # a kind the vocabulary lacks is left out, with the warning
                 # write_batch gave before its first write, and so is the
@@ -3362,14 +2769,14 @@ class BatchWriter:
         self, batch: ClaimBatch, refused: Collection[int]
     ) -> list[str]:
         """A warning for each judgement note the writer leaves out
-        (_sent_note), quoting none of it: a claim's, of a claim it writes
+        (sent_note), quoting none of it: a claim's, of a claim it writes
         with a run block (not refused, not curated), and an entity's, of a
         record of which something is sent (_unsent_records). Its claim is
         written, and its entity's kind recorded, without it (ADR-0035
         §4); the kind of a record no written claim mentions is not
         recorded at all, and its warning says so. One warning more names
         the note terms the vocabulary lacks, if any, and how many notes
-        are left out for them (_note_terms_missing)."""
+        are left out for them (ClaimSerializer.note_terms_missing)."""
 
         def why(note: JudgementNote) -> str:
             unknown = unknown_characters(note.text)
@@ -3424,12 +2831,12 @@ class BatchWriter:
         warnings = [
             f"{whose} has a judgement note that {why(note)}: {outcome}"
             for whose, outcome, note in notes
-            if not _sent_note(note)
+            if not sent_note(note)
         ]
         missing = [
-            (note, self._note_terms_missing(note))
+            (note, self._serializer.note_terms_missing(note))
             for _, _, note in notes
-            if _sent_note(note) and self._note_terms_missing(note)
+            if sent_note(note) and self._serializer.note_terms_missing(note)
         ]
         if missing:
             keys = dict.fromkeys(key for _, lacks in missing for key in lacks)
@@ -3670,26 +3077,28 @@ class BatchWriter:
                         )
                 result.written += 1
                 continue
-            wbi_claim = self._to_wbi_claim(
-                claim.property, claim.value, result, artifact_qid
+            # each item value's item, the claim's own then its
+            # qualifiers', found or made as its subject's is (step 2)
+            wbi_claim = self._serializer.statement(
+                claim,
+                functools.partial(
+                    self._resolve_ref,
+                    result=result,
+                    source_artifact_qid=artifact_qid,
+                ),
             )
-            for qualifier in claim.qualifiers:
-                qualifier_claim = self._to_wbi_claim(
-                    qualifier.property, qualifier.value, result, artifact_qid
-                )
-                wbi_claim.qualifiers.add(qualifier_claim)
             # curated claims are human writes: artifact reference only,
             # no extraction-run reference (ADR-0003 — process provenance
             # is for machine writes)
             run_qid = None if claim.curated else result.run_qid
             # the claim's judgement note, in its run block (ADR-0035 §4): a
             # curated claim has no run block, and so no note
-            references = self._references(
+            references = self._serializer.references(
                 artifact_qid=artifact_qid,
                 run_qid=run_qid,
                 claim=claim,
                 note=claim.note,
-            )
+            ).references()
             existing = self._find_matching_statement(subject_qid, wbi_claim)
             before = self._before_write(subject_qid, wbi_claim, existing)
             if existing is not None:
