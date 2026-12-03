@@ -113,18 +113,28 @@ def test_an_attempt_runs_from_the_first_job_it_ran_to_its_last_lane_jobs_end(
     assert (some in summary) if some else "of the 3" not in summary
 
 
-def test_a_skipped_lane_job_is_left_out():
-    # The offline job failed, so the lane jobs and the aggregate were
-    # skipped; the lane jobs are listed once, under the matrix job's
+@pytest.mark.parametrize(
+    "offline, unrun",
+    [
+        # The offline job failed, so the lane jobs and the aggregate were
+        # skipped.
+        (("00:00", "03:00", "failure"), ("03:02", "03:02", "skipped")),
+        # The run was cancelled during the offline job, so the lane jobs and
+        # the aggregate never started; their records end a second before
+        # they start.
+        (("00:00", "03:00", "cancelled"), ("03:01", "03:00", "cancelled")),
+    ],
+    ids=["skipped", "cancelled"],
+)
+def test_lane_jobs_an_earlier_attempt_never_ran_are_left_out(offline, unrun):
+    # The earlier attempt lists its lane jobs once, under the matrix job's
     # unexpanded name.
     first = [
-        job("test", 1, "00:00", "03:00", "failure"),
-        job(
-            LANE_PREFIX + "${{ matrix.name }})", 1, "03:02", "03:02", "skipped"
-        ),
-        job("fictional-integration", 1, "03:02", "03:02", "skipped"),
+        job("test", 1, *offline),
+        job(LANE_PREFIX + "${{ matrix.name }})", 1, *unrun),
+        job("fictional-integration", 1, *unrun),
     ]
-    # "Re-run failed jobs" then ran every job.
+    # A re-run then ran every job.
     second = [
         job("test", 2, "10:00", "13:00"),
         job(QUERIES, 2, "13:04", "18:04"),

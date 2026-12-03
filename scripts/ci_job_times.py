@@ -4,16 +4,22 @@ CI's aggregate `fictional-integration` job runs this on the run's jobs, as
 `gh api repos/OWNER/REPO/actions/runs/RUN/jobs?filter=all` gives them with
 every attempt's, and adds the report to its job summary and its log.
 
-An attempt that re-runs only some jobs, as "Re-run failed jobs" or a re-run
-of one job does, lists each job it did not run again under its own attempt
+The report is of the attempt that `GITHUB_RUN_ATTEMPT` names, and its lane
+jobs are those listed under that attempt, whether it ran them or not. An
+attempt that re-runs only some jobs, as "Re-run failed jobs" or a re-run of
+one job does, lists each job it did not run again under its own attempt
 number, with that job's name, start and end. The report counts such a copy
 as the run of the earliest attempt that has a job of that name, start and
 end. It gives each lane job's latest run, with the attempt that ran it and
-its time from start to end. It gives the time of the attempt that
-`GITHUB_RUN_ATTEMPT` names over the jobs that attempt ran, from the start of
-the first to the end of the last lane job, and says how many of the lane
-jobs it ran when it did not run them all. A skipped job, such as the lane
-job of an attempt whose offline job failed, never ran and is left out.
+its time from start to end. It gives the attempt's time over the jobs it
+ran, from the start of the first to the end of the last lane job, and says
+how many of the lane jobs it ran when it did not run them all.
+
+An attempt whose offline job failed or was cancelled lists its lane jobs as
+one record that never ran, under the matrix job's unexpanded name, skipped
+or cancelled. An attempt whose offline job passed, as every attempt the
+aggregate runs in, does not list that record, so it is none of that
+attempt's lane jobs.
 
 The times are reported, not checked. Records it cannot read make it exit 1,
 with the reason on standard error and nothing on standard output.
@@ -49,17 +55,10 @@ def signature(job: dict) -> tuple[str, str, str]:
 
 
 def report(jobs: list[dict], attempt: int) -> str:
-    """Markdown of each finished lane job's latest run and of the jobs that
-    attempt `attempt` ran, from the jobs' records."""
-    # The records of jobs that ran and ended. A skipped job never ran:
-    # GitHub lists a skipped matrix job once, under its unexpanded name,
-    # which would otherwise count as one more lane job.
+    """Markdown of the latest run of each lane job that attempt `attempt`
+    lists and of the jobs that attempt ran, from the jobs' records."""
     finished = [
-        job
-        for job in jobs
-        if job["started_at"]
-        and job["completed_at"]
-        and job["conclusion"] != "skipped"
+        job for job in jobs if job["started_at"] and job["completed_at"]
     ]
     # The attempt that ran each finished record: the earliest attempt with
     # a record of its name, start and end, of which the others are copies.
@@ -72,8 +71,16 @@ def report(jobs: list[dict], attempt: int) -> str:
         known = latest.get(job["name"])
         if known is None or ran_in > known[0]:
             latest[job["name"]] = (ran_in, job)
+    # The attempt's lane jobs, run or carried over. An earlier attempt's
+    # record of lane jobs that never ran, skipped or cancelled under the
+    # matrix job's unexpanded name, is none of them.
+    listed = {
+        job["name"]
+        for job in finished
+        if job["run_attempt"] == attempt and is_lane(job)
+    }
     lanes = sorted(
-        (run for run in latest.values() if is_lane(run[1])),
+        (run for run in latest.values() if run[1]["name"] in listed),
         key=lambda run: run[1]["name"],
     )
     lines = [
