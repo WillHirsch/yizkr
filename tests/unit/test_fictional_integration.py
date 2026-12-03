@@ -33,6 +33,19 @@ _spec.loader.exec_module(lane)
 HANG_GUARD = 60
 # Fake seconds a stack start, guard probe and stack removal take.
 UP_SECONDS, PROBE_SECONDS, DOWN_SECONDS = 7.0, 2.0, 3.0
+# The fake's base image, named by its digest as BuildKit's plain progress
+# names it, and the images and IDs of a fake stack's services.
+BASE_DIGEST = "sha256:" + "b" * 64
+BUILD_OUTPUT = (
+    "#1 [internal] load build definition from Dockerfile\n"
+    f"#5 [stage-0 1/8] FROM fictional/base:1@{BASE_DIGEST}\n"
+    "#5 DONE 0.1s\n"
+)
+SERVER_IMAGES = {
+    "fictional/database:1": "sha256:" + "1" * 64,
+    "fictional/wiki:1": "sha256:" + "2" * 64,
+    "fictional/query:1": "sha256:" + "3" * 64,
+}
 
 
 def group_names(cases=lane.REQUIRED_CASES) -> list[str]:
@@ -57,6 +70,22 @@ def spread(count: int) -> tuple:
 # grouping of it; nothing below depends on the groups' names.
 NAMES = group_names()
 FIRST, LAST = NAMES[0], NAMES[-1]
+
+
+def listed_partition() -> tuple[dict, ...]:
+    """CI's lane jobs, as `list --json` gives them to the workflow."""
+    listed = subprocess.run(
+        [sys.executable, str(SCRIPT), "list", "--json"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return tuple(json.loads(listed.stdout)["include"])
+
+
+# Read once, before any test replaces the subprocess functions; nothing
+# below depends on the jobs' names either.
+PARTITION = listed_partition()
 
 
 def put(root: Path, name: str, content: str) -> Path:
@@ -653,6 +682,9 @@ class Docker:
         self.guard_probes = []
         self.runtime_code_probes = 0
         self.runtime_code_failure = False
+        self.build_output = BUILD_OUTPUT
+        self.server_images = dict(SERVER_IMAGES)
+        self.test_image_id = "sha256:" + "7" * 64
         monkeypatch.setattr(lane, "run", self.run)
         monkeypatch.setattr(lane, "stage_context", self.stage)
         monkeypatch.setattr(lane.subprocess, "run", self.run)
@@ -728,6 +760,7 @@ class Docker:
             output = "fixture-revision\n"
         elif "build" in args:
             self.builds += 1
+            output = self.build_output
         elif "info" in args:
             output = (
                 '{"ServerVersion":"fixture","NCPU":4,"MemTotal":8000000000}'
@@ -809,7 +842,11 @@ class Docker:
         elif "ps" in args:
             output = f"{project}-checks\n"
         elif "inspect" in args:
-            output = "fictional-test-image sha256:fixture\n"
+            test_image = kwargs["env"]["YIZKR_FICTIONAL_IMAGE"]
+            images = {**self.server_images, test_image: self.test_image_id}
+            output = "".join(
+                f"{ref} {image}\n" for ref, image in images.items()
+            )
         elif "ls" in args and "--filter" in args:
             project = args[args.index("--filter") + 1].rsplit("=", 1)[1]
             group = self.group(project)
@@ -1067,7 +1104,14 @@ def test_list_prints_each_group_with_its_cases_in_run_order(
         if line.split(" ", 1)[0] in NAMES
     ]
     assert [lines[index].split(" ", 1)[0] for index in headings] == NAMES
+    job_of = {
+        group: job["name"]
+        for job in PARTITION
+        for group in job["groups"].split()
+    }
     for name, heading in zip(NAMES, headings, strict=True):
+        # Each group's heading names its CI lane job.
+        assert job_of[name] in lines[heading].split(" ", 1)[1]
         members = declared(name)
         listed = lines[heading + 1 : heading + 1 + len(members)]
         assert [line.strip() for line in listed] == [
@@ -1516,6 +1560,521 @@ def test_each_mode_reports_its_own_groups_and_removes_the_others_stacks(
     assert folders == set(groups)
 
 
+def exit_status(monkeypatch, *argv: str) -> int:
+    """The launcher's exit status, a refusal of its arguments included."""
+    try:
+        return launch(monkeypatch, *argv)
+    except SystemExit as refused:
+        return refused.code
+
+
+def listed_jobs(monkeypatch, capsys) -> list[dict]:
+    """The lane jobs `list --json` prints for CI's matrix."""
+    capsys.readouterr()
+    assert launch(monkeypatch, "list", "--json") == 0
+    (line,) = capsys.readouterr().out.splitlines()
+    return json.loads(line)["include"]
+
+
+def test_ci_lane_jobs_run_every_declared_group_exactly_once(
+    monkeypatch, capsys
+):
+    jobs = listed_jobs(monkeypatch, capsys)
+
+    placed = [group for job in jobs for group in job["groups"].split()]
+    assert sorted(placed) == sorted(NAMES)
+    names = [job["name"] for job in jobs]
+    assert len(set(names)) == len(names)
+    assert all(lane.GROUP_NAME.fullmatch(name) for name in names)
+    assert all(job["stacks"] >= 1 for job in jobs)
+    # CI still runs concurrent stacks and a group that waits for one.
+    assert any(len(job["groups"].split()) > job["stacks"] >= 2 for job in jobs)
+
+
+# Each kind of partition the launcher refuses, made from the declared one
+# with that fault alone.
+PARTITION_FAULTS = [
+    "group left out",
+    "group twice in a job",
+    "group in two jobs",
+    "undeclared group",
+    "no stack",
+    "job name repeated",
+    "job name invalid",
+    "job without groups",
+    "no job with a waiting group",
+]
+
+
+def faulty_partition(fault: str) -> tuple:
+    """The declared lane jobs with the one fault `fault`."""
+    jobs = list(lane.CI_JOBS)
+    waiting = next(job for job in jobs if len(job.groups) > job.stacks >= 2)
+    index = next(i for i, job in enumerate(jobs) if job != waiting)
+    other = jobs[index]
+    if fault == "group left out":
+        del jobs[index]
+    elif fault == "group twice in a job":
+        jobs[index] = other._replace(groups=(*other.groups, other.groups[0]))
+    elif fault == "group in two jobs":
+        jobs[index] = other._replace(groups=(*other.groups, waiting.groups[0]))
+    elif fault == "undeclared group":
+        jobs[index] = other._replace(groups=(*other.groups, "undeclared"))
+    elif fault == "no stack":
+        jobs[index] = other._replace(stacks=0)
+    elif fault == "job name repeated":
+        jobs[index] = other._replace(name=waiting.name)
+    elif fault == "job name invalid":
+        jobs[index] = other._replace(name="Not a name")
+    elif fault == "job without groups":
+        jobs.append(lane.LaneJob("no-groups", (), 1))
+    else:
+        jobs = [
+            job._replace(stacks=max(job.stacks, len(job.groups)))
+            for job in jobs
+        ]
+    return tuple(jobs)
+
+
+@pytest.mark.parametrize("fault", PARTITION_FAULTS)
+@pytest.mark.parametrize("command", [("list", "--json"), ("list",), ("run",)])
+def test_a_faulty_partition_is_refused_before_any_docker_command(
+    docker, monkeypatch, capsys, command, fault
+):
+    monkeypatch.setattr(lane, "CI_JOBS", faulty_partition(fault))
+    state = ("--state", str(docker.state)) if command == ("run",) else ()
+
+    assert launch(monkeypatch, *command, *state) == 1
+
+    printed = capsys.readouterr().out
+    assert "{" not in printed and "::" not in printed
+    assert docker.up == docker.down == []
+    assert docker.stages == docker.builds == 0
+    assert not docker.state.exists()
+
+
+def test_a_selection_runs_only_its_groups_in_declaration_order(
+    docker, monkeypatch
+):
+    # Named out of their declared order.
+    chosen = [NAMES[-1], NAMES[1]]
+    ordered = [name for name in NAMES if name in chosen]
+    flags = [arg for name in chosen for arg in ("--group", name)]
+
+    assert (
+        launch(monkeypatch, "run", *flags, "--state", str(docker.state)) == 0
+    )
+
+    assert [docker.group(project) for project in docker.up] == ordered
+    evidence = docker.evidence()
+    assert evidence["selected_groups"] == ordered
+    assert evidence["complete_lane"] is False
+    assert list(evidence["groups"]) == ordered
+    cases = tuple(case for case in lane.REQUIRED_CASES if case.group in chosen)
+    observed = lane.verify_results(docker.state / "results.xml", cases)
+    assert ran(evidence["checks"]) == ran(observed)
+    # Every other project of this state was torn down, as cleanup only.
+    measured = lane.case_groups(lane.MEASUREMENT_CASES)
+    torn_down = {docker.group(project) for project in docker.down}
+    assert torn_down == {*NAMES, *measured, "legacy"}
+    folders = {path.name for path in docker.state.iterdir() if path.is_dir()}
+    assert folders == set(chosen)
+    docker.assert_clean()
+
+
+def test_a_run_of_every_group_records_the_complete_lane(docker, monkeypatch):
+    assert launch(monkeypatch, "run", "--state", str(docker.state)) == 0
+
+    assert docker.evidence()["selected_groups"] == NAMES
+    assert docker.evidence()["complete_lane"] is True
+
+
+def test_a_selection_removes_and_counts_an_unselected_groups_leftovers(
+    docker, monkeypatch
+):
+    flags = ("--group", FIRST, "--state", str(docker.state))
+    # A hard-killed earlier run left every project of this state.
+    lane.execute("down", docker.state)
+    docker.active.update(docker.down)
+    docker.down.clear()
+
+    assert launch(monkeypatch, "run", *flags) == 0
+    assert LAST in {docker.group(project) for project in docker.down}
+    docker.assert_clean()
+
+    # A volume no teardown removes fails the next run, and is counted.
+    docker.leftovers[LAST, "volume"] = 1
+    assert launch(monkeypatch, "run", *flags) == 1
+    evidence = docker.evidence()
+    assert evidence["teardown"] == "failed"
+    assert evidence["remaining_resources"]["volume"] == 1
+    assert list(evidence["groups"]) == [FIRST]
+
+
+def test_down_of_a_selection_reports_it_and_removes_every_project(
+    docker, monkeypatch
+):
+    flags = ("--group", LAST, "--state", str(docker.state))
+    assert launch(monkeypatch, "run", *flags) == 0
+    docker.down.clear()
+
+    assert launch(monkeypatch, "down", *flags) == 0
+
+    evidence = docker.evidence()
+    assert list(evidence["groups"]) == evidence["selected_groups"] == [LAST]
+    assert evidence["status"] == evidence["teardown"] == "passed"
+    measured = lane.case_groups(lane.MEASUREMENT_CASES)
+    torn_down = {docker.group(project) for project in docker.down}
+    assert torn_down == {*NAMES, *measured, "legacy"}
+    docker.assert_clean()
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("run", "--group", "undeclared"),
+        ("down", "--group", "undeclared"),
+        ("run", "--group", FIRST, "--group", FIRST),
+        ("run", "--measure", "--group", FIRST),
+        ("down", "--measure", "--group", FIRST),
+        ("list", "--group", FIRST),
+        ("list", "--json", "--group", FIRST),
+        ("verify", "--group", FIRST),
+    ],
+)
+def test_a_group_selection_is_refused_before_any_docker_command(
+    docker, monkeypatch, argv
+):
+    if argv[0] == "verify":
+        where = (
+            *("--revision", "fixture-revision"),
+            *("--output", str(docker.state / "aggregate")),
+            str(docker.state / "job"),
+        )
+    elif argv[0] == "list":
+        where = ()
+    else:
+        where = ("--state", str(docker.state))
+
+    assert exit_status(monkeypatch, *argv, *where) != 0
+
+    assert docker.up == docker.down == []
+    assert docker.stages == docker.builds == 0
+    assert not docker.state.exists()
+
+
+@pytest.mark.parametrize("in_actions", [True, False])
+def test_a_run_records_its_ci_run_and_attempt_only_when_actions_sets_them(
+    docker, monkeypatch, in_actions
+):
+    for name, value in (
+        ("GITHUB_RUN_ID", "4242"),
+        ("GITHUB_RUN_ATTEMPT", "2"),
+    ):
+        if in_actions:
+            monkeypatch.setenv(name, value)
+        else:
+            monkeypatch.delenv(name, raising=False)
+
+    lane.execute("run", docker.state)
+
+    evidence = docker.evidence()
+    recorded = {
+        key: evidence[key]
+        for key in ("github_run_id", "github_run_attempt")
+        if key in evidence
+    }
+    if in_actions:
+        assert recorded == {"github_run_id": "4242", "github_run_attempt": "2"}
+    else:
+        assert recorded == {}
+
+
+@pytest.mark.parametrize(
+    "output, recorded",
+    [
+        (BUILD_OUTPUT, {"fictional/base:1": BASE_DIGEST}),
+        # BuildKit's plain progress can repeat a step's line.
+        (BUILD_OUTPUT * 2, {"fictional/base:1": BASE_DIGEST}),
+        ("", {}),
+        ("#5 [stage-0 1/8] FROM fictional/base:1\n", {}),
+        (
+            BUILD_OUTPUT
+            + BUILD_OUTPUT.replace(BASE_DIGEST, "sha256:" + "c" * 64),
+            {},
+        ),
+    ],
+    ids=["named", "repeated", "silent", "undigested", "two digests"],
+)
+def test_a_run_records_the_base_image_digest_its_build_names(
+    docker, output, recorded
+):
+    docker.build_output = output
+
+    # An absent digest is recorded as such and fails no run.
+    lane.execute("run", docker.state)
+
+    assert docker.evidence()["status"] == "passed"
+    assert docker.evidence()["base_images"] == recorded
+    for name in NAMES:
+        assert docker.evidence(name)["base_images"] == recorded
+
+
+def lane_evidence(root: Path, jobs=None, attempts=(), stacks=None) -> dict:
+    """Each lane job's evidence folder by its name, as a CI run's jobs
+    upload them: the launcher runs and recovers each job's groups on a fake
+    Docker, in Actions run 4242 at the attempt `attempts` gives the job, by
+    default 1. Each job's build makes its own test image."""
+    jobs = PARTITION if jobs is None else jobs
+    attempts = dict(attempts)
+    folders = {}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+        patch.setenv("GITHUB_RUN_ID", "4242")
+        for index, job in enumerate(jobs):
+            folder = root / f"fictional-integration-evidence-{job['name']}"
+            groups = job["groups"].split()
+            attempt = str(attempts.get(job["name"], 1))
+            patch.setenv("GITHUB_RUN_ATTEMPT", attempt)
+            Docker(patch, folder).test_image_id = f"sha256:{index:064x}"
+            limit = job["stacks"] if stacks is None else stacks
+            lane.execute("run", folder, stacks=limit, select=groups)
+            lane.execute("down", folder, select=groups)
+            folders[job["name"]] = folder
+    return folders
+
+
+def verify(monkeypatch, folders, output, *flags, revision="fixture-revision"):
+    """`verify`'s exit status for the evidence `folders` hold."""
+    return exit_status(
+        monkeypatch,
+        "verify",
+        *("--revision", revision, "--output", str(output)),
+        *flags,
+        *map(str, folders),
+    )
+
+
+@pytest.mark.parametrize("run", ["one attempt", "two attempts", "manual"])
+def test_verify_passes_consistent_evidence_of_every_lane_job(
+    monkeypatch, tmp_path, run
+):
+    partition = PARTITION
+    attempts, stacks, flags = {}, None, ()
+    if run == "two attempts":
+        # One job was re-run alone.
+        attempts = {partition[0]["name"]: 2}
+    elif run == "manual":
+        # A manual run's lane_stacks replaced every job's own limit.
+        stacks, flags = 3, ("--stacks", "3")
+    folders = lane_evidence(
+        tmp_path / "jobs", attempts=attempts, stacks=stacks
+    )
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    output = tmp_path / "aggregate"
+
+    assert verify(monkeypatch, folders.values(), output, *flags) == 0
+
+    evidence = json.loads((output / "evidence.json").read_text())
+    assert evidence["status"] == "passed"
+    assert evidence["complete_lane"] is True
+    assert evidence["revision"] == "fixture-revision"
+    assert evidence["github_run_id"] == "4242"
+    assert evidence["base_images"] == {"fictional/base:1": BASE_DIGEST}
+    # Every job built its own test image; the servers' images agree.
+    assert evidence["images"] == SERVER_IMAGES
+    assert list(evidence["groups"]) == NAMES
+    assert list(evidence["jobs"]) == [job["name"] for job in partition]
+    for job in partition:
+        recorded = evidence["jobs"][job["name"]]
+        assert recorded["groups"] == job["groups"].split()
+        assert recorded["github_run_attempt"] == str(
+            attempts.get(job["name"], 1)
+        )
+    observed = lane.verify_results(output / "results.xml")
+    assert set(ran(observed)) == {case.result for case in lane.REQUIRED_CASES}
+    report = (output / "timings.md").read_text()
+    assert report in summary.read_text()
+    assert all(job["name"] in report for job in partition)
+
+
+def edit(folder: Path, change, group=None) -> None:
+    """Apply `change` to a lane job's evidence, or to one group's in it."""
+    path = folder / "evidence.json"
+    evidence = json.loads(path.read_text())
+    change(evidence if group is None else evidence["groups"][group])
+    path.write_text(json.dumps(evidence))
+
+
+def setting(key: str, value):
+    """A change that sets `key` of a record to `value`."""
+
+    def change(record):
+        record[key] = value
+
+    return change
+
+
+def edit_all(folder: Path, key: str, value) -> None:
+    """Set `key` in a lane job's evidence and in each of its groups'."""
+
+    def change(evidence):
+        for record in (evidence, *evidence["groups"].values()):
+            record[key] = value
+
+    edit(folder, change)
+
+
+# Each condition `verify` checks, each failing alone in one job's evidence.
+VERIFY_FAULTS = [
+    "a job's evidence missing",
+    "a job's evidence twice",
+    "groups of no job",
+    "another stack limit",
+    "not the manual run's limit",
+    "groups other than its selection",
+    "job failed",
+    "job not torn down",
+    "job resources remain",
+    "job tested a changed tree",
+    "job admitted an edit",
+    "group failed",
+    "group not torn down",
+    "group resources remain",
+    "group tested a changed tree",
+    "group admitted an edit",
+    "another revision expected",
+    "another revision recorded",
+    "another source hash",
+    "another runtime snapshot",
+    "another run",
+    "base digest absent",
+    "another base digest",
+    "an image missing",
+    "an image more",
+    "another image",
+    "results missing",
+    "a case skipped",
+    "a case unexpected",
+    "a case in another group's results",
+]
+
+
+def faulty_evidence(fault: str, root: Path):
+    """Evidence folders of a CI run's lane jobs with the one fault `fault`,
+    and the flags and revision that `verify` is given."""
+    partition = list(PARTITION)
+    waiting = waiting_job()
+    flags, revision = (), "fixture-revision"
+    if fault == "groups of no job":
+        one, two = [job for job in partition if job["stacks"] == 1][:2]
+        partition = [job for job in partition if job not in (one, two)]
+        merged = f"{one['groups']} {two['groups']}"
+        partition.append({"name": "merged", "groups": merged, "stacks": 1})
+    elif fault == "another stack limit":
+        partition = [
+            {**job, "stacks": job["stacks"] + 1} if job == waiting else job
+            for job in partition
+        ]
+    folders = lane_evidence(root, partition)
+    target = folders.get(waiting["name"])
+    group = waiting["groups"].split()[-1]
+    other = next(job for job in partition if job != waiting)
+    statuses = {
+        "failed": ("status", "failed"),
+        "not torn down": ("teardown", "failed"),
+        "resources remain": ("remaining_resources", {"volume": 1}),
+        "tested a changed tree": ("dirty", True),
+        "admitted an edit": ("dirty_code_refused", False),
+    }
+    for kind, (key, value) in statuses.items():
+        if fault in (f"job {kind}", f"group {kind}"):
+            where = group if fault.startswith("group") else None
+            edit(target, setting(key, value), where)
+    junit = target / group / "results.xml"
+    if fault == "a job's evidence missing":
+        del folders[other["name"]]
+    elif fault == "a job's evidence twice":
+        folders["copy"] = root / "copy"
+        shutil.copytree(target, folders["copy"])
+    elif fault == "not the manual run's limit":
+        flags = ("--stacks", "3")
+    elif fault == "groups other than its selection":
+        edit(target, lambda evidence: evidence["groups"].pop(group))
+    elif fault == "another revision expected":
+        revision = "another-revision"
+    elif fault == "another revision recorded":
+        edit(target, lambda evidence: evidence.update(revision="another"))
+    elif fault == "another source hash":
+        edit_all(target, "source_sha256", "another-source-hash")
+    elif fault == "another runtime snapshot":
+        edit_all(target, "runtime_snapshot_commit", "e" * 40)
+    elif fault == "another run":
+        edit(target, lambda evidence: evidence.update(github_run_id="4243"))
+    elif fault == "base digest absent":
+        edit_all(target, "base_images", {})
+    elif fault == "another base digest":
+        edit_all(
+            target, "base_images", {"fictional/base:1": "sha256:" + "c" * 64}
+        )
+    elif fault == "an image missing":
+        edit(target, lambda record: record["images"].pop(0), group)
+    elif fault == "an image more":
+        line = "fictional/extra:1 sha256:" + "4" * 64
+        edit(target, lambda record: record["images"].append(line), group)
+    elif fault == "another image":
+        reference = next(iter(SERVER_IMAGES))
+        line = f"{reference} sha256:" + "5" * 64
+
+        def replace(record):
+            record["images"] = [
+                line if image.startswith(f"{reference} ") else image
+                for image in record["images"]
+            ]
+
+        edit(target, replace, group)
+    elif fault == "results missing":
+        junit.unlink()
+    elif fault == "a case skipped":
+        outcomes = [
+            (*case.result, "skipped" if index == 0 else None)
+            for index, case in enumerate(declared(group))
+        ]
+        results(junit, outcomes)
+    elif fault == "a case unexpected":
+        extra = ("fictional.extra", "test_not_required", None)
+        results(junit, [*passing(declared(group)), extra])
+    elif fault == "a case in another group's results":
+        # The union stays complete; one group's results hold another's case.
+        moved = declared(other["groups"].split()[0])[0]
+        results(junit, [*passing(declared(group)), (*moved.result, None)])
+        kept = [case for case in declared(moved.group) if case != moved]
+        results(
+            folders[other["name"]] / moved.group / "results.xml", passing(kept)
+        )
+    return list(folders.values()), flags, revision
+
+
+@pytest.mark.parametrize("fault", VERIFY_FAULTS)
+def test_verify_refuses_evidence_with_any_one_fault(
+    monkeypatch, tmp_path, fault
+):
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    folders, flags, revision = faulty_evidence(fault, tmp_path / "jobs")
+    output = tmp_path / "aggregate"
+    # An earlier verification's pass does not survive a refusal.
+    put(output, "evidence.json", '{"status": "passed"}')
+    put(output, "results.xml", "earlier results")
+
+    status = verify(monkeypatch, folders, output, *flags, revision=revision)
+
+    assert status == 1
+    evidence = json.loads((output / "evidence.json").read_text())
+    assert evidence["status"] == "failed"
+    assert not (output / "results.xml").exists()
+
+
 # Process-level checks run the real hierarchy: CI's step scripts under
 # `bash -e`, make and the launcher, with a fake Docker CLI first on PATH.
 # On Linux, actions/runner signals only a cancelled step's own process:
@@ -1523,6 +2082,10 @@ def test_each_mode_reports_its_own_groups_and_removes_the_others_stacks(
 # more, and it kills nothing else before the job ends.
 LANE_STEP = "Required real writer/query checks"
 RECOVERY_STEP = "Recover interrupted fictional stack"
+VERIFY_STEP = "Verify the lane jobs' evidence together"
+TIMES_STEP = "Report the lane jobs' times"
+# CI's matrix of lane jobs, and the aggregate that verifies them together.
+LANE_JOB, AGGREGATE_JOB = "fictional-lane", "fictional-integration"
 # The group stacks live at once when a default run's checks have started.
 LIVE = min(len(NAMES), lane.DEFAULT_STACKS)
 
@@ -1708,13 +2271,63 @@ sys.stdin.read()
 """
 
 
-def ci_step(name: str) -> str:
-    """The script of a step of CI's lane job."""
+def ci_job(job: str) -> dict:
     workflow = yaml.safe_load(
         (SCRIPT.parents[1] / ".github/workflows/ci.yml").read_text()
     )
-    steps = workflow["jobs"]["fictional-integration"]["steps"]
-    return next(step["run"] for step in steps if step.get("name") == name)
+    return workflow["jobs"][job]
+
+
+def ci_step(name: str, job: str = LANE_JOB) -> dict:
+    """A step of a CI job, by its name."""
+    return next(s for s in ci_job(job)["steps"] if s.get("name") == name)
+
+
+EXPRESSION = re.compile(r"\$\{\{\s*(.+?)\s*\}\}")
+
+
+def resolved(env: dict, values: dict[str, str]) -> dict[str, str]:
+    """A workflow `env` as a step sees it: a value that is an expression
+    takes the value `values` gives that expression."""
+    seen = {}
+    for name, value in env.items():
+        value = str(value)
+        if found := EXPRESSION.fullmatch(value):
+            assert found.group(1) in values, f"{name} needs {found.group(1)}"
+            value = values[found.group(1)]
+        assert "${{" not in value, f"{name} holds an unresolved expression"
+        seen[name] = value
+    return seen
+
+
+def ci_env(job: str, step: str, values: dict, **paths: str) -> dict:
+    """The variables a CI step's script sees from its job's `env` and its
+    own, each expression's value from `values`, and the paths a test gives
+    in place of the workflow's, by their names there."""
+    env = {
+        **resolved(ci_job(job).get("env", {}), values),
+        **resolved(ci_step(step, job).get("env", {}), values),
+    }
+    assert paths.keys() <= env.keys(), "the workflow has no such variable"
+    return {**env, **paths}
+
+
+def waiting_job() -> dict:
+    """A lane job that runs more groups than its stack limit, at two or
+    more, so that several stacks are live while a group waits."""
+    return next(
+        job
+        for job in PARTITION
+        if len(job["groups"].split()) > job["stacks"] >= 2
+    )
+
+
+def matrix_values(job: dict, lane_stacks: str = "") -> dict[str, str]:
+    """The expressions a lane job's steps meet, for `job` of the matrix."""
+    return {
+        **{f"matrix.{key}": str(value) for key, value in job.items()},
+        "inputs.lane_stacks": lane_stacks,
+    }
 
 
 class Launch:
@@ -1774,8 +2387,6 @@ class Host:
             "HOME": str(root / "home"),
             "TMPDIR": str(root / "tmp"),
             "DOCKER_CONFIG": str(self.control),
-            "LANE_STATE": str(self.state),
-            "LANE_STACKS": "",
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_CONFIG_GLOBAL": os.devnull,
         }
@@ -1795,12 +2406,12 @@ class Host:
                 os.read(self.events, 1 << 16)
         return value
 
-    def start(self, *argv: str) -> Launch:
+    def start(self, *argv: str, env=None) -> Launch:
         launched = Launch(
             subprocess.Popen(
                 argv,
                 cwd=self.checkout,
-                env=self.env,
+                env=self.env if env is None else env,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -1816,11 +2427,32 @@ class Host:
         arguments = " ".join(("--state", str(self.state), *args))
         return self.start("make", "-s", target, f"ARGS={arguments}")
 
-    def step(self, name: str) -> Launch:
+    def step(
+        self,
+        name: str,
+        job: str = LANE_JOB,
+        values=None,
+        runner=(),
+        **paths: str,
+    ) -> Launch:
         """A CI step's script, run from a file as the runner runs it: bash
-        does not replace itself with a script file's last command."""
-        script = put(self.root, f"step-{len(self.launched)}.sh", ci_step(name))
-        return self.start("bash", "-e", str(script))
+        does not replace itself with a script file's last command. A lane
+        job's step sees `values`' job of the matrix, by default the waiting
+        one, and this host's state; `runner` gives what the runner sets."""
+        if job == LANE_JOB:
+            values = matrix_values(waiting_job()) if values is None else values
+            paths.setdefault("LANE_STATE", str(self.state))
+        env = {
+            **self.env,
+            **dict(runner),
+            **ci_env(job, name, values, **paths),
+        }
+        script = put(
+            self.root,
+            f"step-{len(self.launched)}.sh",
+            ci_step(name, job)["run"],
+        )
+        return self.start("bash", "-e", str(script), env=env)
 
     def calls(self) -> list[dict]:
         log = self.control / "calls.jsonl"
@@ -1905,7 +2537,11 @@ def lane_checkout(tmp_path_factory):
     """A checkout holding the real Makefile and launcher, so that a run
     stages a few fictional files and names projects of its own."""
     repo = tmp_path_factory.mktemp("lane-checkout").resolve()
-    for name in ("Makefile", "scripts/fictional_integration.py"):
+    for name in (
+        "Makefile",
+        "scripts/fictional_integration.py",
+        "scripts/ci_job_times.py",
+    ):
         put(repo, name, (SCRIPT.parents[1] / name).read_text())
     put(repo, "deploy/config/Uploads.php", "<?php // fixture uploads\n")
     put(repo, "deploy/fictional-integration/compose.yml", "services: {}\n")
@@ -1972,8 +2608,10 @@ def assert_removed(host: Host) -> dict:
 
 
 def test_a_cancelled_ci_lane_leaves_its_stacks_to_the_recovery_step(host):
-    lane_step = host.step(LANE_STEP)
-    host.wait_for(lambda: host.checks_running() == LIVE)
+    # The job's limit of stacks is live, and a group waits for one.
+    job = waiting_job()
+    lane_step = host.step(LANE_STEP, values=matrix_values(job))
+    host.wait_for(lambda: host.checks_running() == job["stacks"])
 
     cancel_like_the_runner(host, lane_step)
     # The always() step starts while the cancelled launcher may live on.
@@ -1984,6 +2622,9 @@ def test_a_cancelled_ci_lane_leaves_its_stacks_to_the_recovery_step(host):
     evidence = assert_removed(host)
     assert evidence["signal"] == "SIGTERM"
     assert evidence["status"] == "failed"
+    # The job ran and reports its own groups alone.
+    assert set(evidence["selected_groups"]) == set(job["groups"].split())
+    assert set(evidence["groups"]) == set(job["groups"].split())
     # The launcher reaped its CLIs and removed nothing once its checks had
     # started: the recovery step removed the stacks, no other CLI alive.
     calls = host.calls()
@@ -2099,3 +2740,111 @@ def test_recovery_after_a_hard_kill_removes_every_stack(host):
     # The orphaned check CLIs end once recovery removes their containers.
     host.survivors(wait=True)
     assert assert_removed(host)["status"] == "failed"
+
+
+def test_a_lane_job_without_groups_is_refused_before_any_docker_call(host):
+    values = {**matrix_values(waiting_job()), "matrix.groups": ""}
+
+    step = host.step(LANE_STEP, values=values)
+
+    assert step.process.wait(timeout=HANG_GUARD) != 0
+    assert step.closed()
+    assert host.calls() == []
+    assert not host.state.exists()
+
+
+@pytest.mark.parametrize(
+    "result", ["success", "failure", "cancelled", "skipped"]
+)
+def test_the_aggregate_passes_only_when_every_lane_job_succeeded(host, result):
+    output = host.root / "aggregate"
+    jobs = output / "jobs"
+    # Evidence `verify` accepts, whatever the lane jobs' result.
+    lane_evidence(jobs)
+
+    step = host.step(
+        VERIFY_STEP,
+        AGGREGATE_JOB,
+        values={f"needs.{LANE_JOB}.result": result, "inputs.lane_stacks": ""},
+        runner={"GITHUB_SHA": "fixture-revision"},
+        AGGREGATE=str(output),
+        LANE_EVIDENCE=str(jobs),
+    )
+
+    code = step.process.wait(timeout=HANG_GUARD)
+    assert step.closed()
+    evidence = output / "evidence.json"
+    if result == "success":
+        assert code == 0, step.text()
+        assert json.loads(evidence.read_text())["status"] == "passed"
+    else:
+        assert code != 0
+        assert not evidence.exists()
+
+
+# A fake `gh` that prints the jobs file FAKE_JOBS names, or fails.
+FAKE_GH = """\
+import os
+import sys
+
+jobs = os.environ.get("FAKE_JOBS")
+if not jobs:
+    sys.exit(1)
+with open(jobs) as stream:
+    sys.stdout.write(stream.read())
+"""
+
+
+def job_record(name: str, attempt: int, start: str, end: str) -> dict:
+    return {
+        "name": name,
+        "run_attempt": attempt,
+        "conclusion": "success",
+        "started_at": f"2026-01-01T10:{start}Z",
+        "completed_at": f"2026-01-01T10:{end}Z",
+    }
+
+
+@pytest.mark.parametrize("readable", [True, False])
+def test_the_job_times_report_never_changes_the_aggregates_verdict(
+    host, readable
+):
+    fake = put(host.root, "gh-bin/gh", f"#!{sys.executable} -IS\n{FAKE_GH}")
+    fake.chmod(0o755)
+    # A lane job's name as the workflow gives it.
+    values = matrix_values(PARTITION[0])
+    lane_name = EXPRESSION.sub(
+        lambda found: values[found.group(1)], ci_job(LANE_JOB)["name"]
+    )
+    records = {
+        "jobs": [
+            job_record("test", 1, "00:00", "03:00"),
+            job_record(lane_name, 1, "03:05", "12:05"),
+        ]
+    }
+    jobs = put(host.root, "jobs.json", json.dumps(records))
+    summary = host.root / "summary.md"
+    (host.root / "runner").mkdir()
+    runner = {
+        "PATH": f"{fake.parent}{os.pathsep}{host.env['PATH']}",
+        "FAKE_JOBS": str(jobs) if readable else "",
+        "GITHUB_STEP_SUMMARY": str(summary),
+        "GITHUB_REPOSITORY": "fictional/lane",
+        "GITHUB_RUN_ID": "4242",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "RUNNER_TEMP": str(host.root / "runner"),
+    }
+
+    step = host.step(
+        TIMES_STEP,
+        AGGREGATE_JOB,
+        values={f"needs.{LANE_JOB}.result": "success", "github.token": ""},
+        runner=runner,
+    )
+
+    assert step.process.wait(timeout=HANG_GUARD) == 0, step.text()
+    report = summary.read_text()
+    assert report
+    # The lane job's 540 s and the attempt's 725 s, when they could be read.
+    shown = {seconds for seconds in ("540", "725") if seconds in report}
+    assert shown == ({"540", "725"} if readable else set())
