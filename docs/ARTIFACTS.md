@@ -2,9 +2,9 @@
 
 An artifact supplies evidence; it can also be the subject of another source's assertions. Keep those roles separate. A letter's reading belongs to the letter, while a compilation's caption or translation belongs to the compilation even when it describes that letter. Two source owners do not necessarily provide independent testimony: copies and translations retain their relationship to the original.
 
-This guide describes current container, registration and artifact-claim behavior. The [ingestion contract](INGESTION_CONTRACT.md#source-identity-and-attribution) defines the ownership and approval boundaries. [Source reading](SOURCE_READING.md), [extraction](EXTRACTION.md) and [identity review](IDENTITY_REVIEW.md) own their respective stages. The ADR identifiers in the headings are active rule keys used by schemas and diagnostics.
+This guide describes current container, registration and artifact-claim behavior. The [ingestion contract](INGESTION_CONTRACT.md#source-identity-and-attribution) defines the ownership and approval boundaries. [Source reading](SOURCE_READING.md), [extraction](EXTRACTION.md) and [identity review](IDENTITY_REVIEW.md) own their respective stages.
 
-## Container sources (ADR-0008)
+## Container sources
 
 PDFs and PPTX presentations are multi-page containers with potentially several inner sources. Format-specific decoding does not change their attribution rules.
 
@@ -57,7 +57,7 @@ Filtering an embedded image does **not** redact the original container file. Whe
 
 Preparation neither writes nor reads `derived-media.json`: a document directory that keeps one from an existing run is prepared as one without it. `--placed` accepts the common inventory, its document directory or explicit SHA-1 mappings. Any other value, including a `derived-media.json` file or a directory without a valid common inventory, is refused with a message that names the accepted forms. Self-placement is refused. Consumers verify source bytes, bindings and available readings before reuse. [The cache guide](LLM_CACHE.md) owns freshness, recovery and directory conventions.
 
-## Registration and held media (ADR-0010)
+## Registration and held media
 
 Source preparation needs no Wikibase item. Registration establishes graph correspondence before historical claims are written. The scratch registration stage uses the disposable run's authority; the [retained one-source workflow](SOURCE_INGESTION.md) requires explicit registration confirmation. Registration alone approves no historical claim, and that workflow, which admits text and standalone image sources, does not establish retained PDF/PPTX or GEDCOM ingestion.
 
@@ -110,7 +110,7 @@ Held-media registration refuses a source without bytes. A structured adapter can
 
 Newly supplied re-encodings, rescans and crops are different byte observations. General near-duplicate matching and reviewed artifact equivalence/version handling remain deferred under [#162](https://github.com/WillHirsch/yizkr/issues/162). This limitation does not undo a verified binding between an existing source part and its re-encoded reading representation. Neither a byte match nor a new owner allocation makes a copy independent corroboration by itself.
 
-## Claims about artifacts (ADR-0039)
+## Claims about artifacts
 
 The source of a claim and the artifact it describes can differ. A passage must support both its asserted fact and its subject when read in context. The seven `document_subject` properties are `author`, `addressee`, `inception`, `location_of_creation`, `main_subject`, `shows` and `issued_by`.
 

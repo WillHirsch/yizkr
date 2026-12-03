@@ -2,7 +2,7 @@
 
 Every run directory holds a `run.json`: the run manifest. It says what shaped the run, in enough detail for a later tool to tell two runs apart by their configuration, and it plans the documents the run takes through its stages. `yizkr stages state`, the scratch driver, the live monitor ([docs/MONITOR.md](MONITOR.md)), the call estimate (`yizkr scratch estimate`, docs/runbooks/scratch-run.md), the run report (`yizkr scratch report`, [docs/RUN_REPORT.md](RUN_REPORT.md)) and the run-to-run diff (`yizkr scratch diff`, [docs/RUN_DIFF.md](RUN_DIFF.md)) read it; `yizkr stages manifest <run dir>` prints it for a person.
 
-The other files of the run directory (`events.jsonl`, `alerts.jsonl`, `control.jsonl`) and the LLM cache are described in [`docs/LLM_CACHE.md`](LLM_CACHE.md). ADR-0025 and ADR-0032 give the reasons for both.
+The other files of the run directory (`events.jsonl`, `alerts.jsonl`, `control.jsonl`) and the LLM cache are described in [`docs/LLM_CACHE.md`](LLM_CACHE.md). ADR-0025 and [the views and cache guide](LLM_CACHE.md) give the reasons for both.
 
 Code: `yizkr.pipeline.rundir` stores manifests and checks settings; `yizkr.pipeline.scratch` records scratch configuration and invocation outcomes; `yizkr.pipeline.run_resources` records the model clients actually used.
 
@@ -29,7 +29,7 @@ It never records a prompt, the engine's system prompt, any document content, an 
 `run.json` is replaced atomically on every write, so a reader sees it whole or not at all.
 
 1. **When an invocation starts.** Every invocation of the run directory (each scratch resume, for example) merges its settings and plan into the manifest, appends itself to `invocations`, writes the start marker to `control.jsonl`, and emits `run-start`. The run keeps its `run_id` and its first `started_at`.
-2. **When a role's engine client starts.** Engine clients start lazily, inside the first stage that calls them, so an engine that cannot start fails that stage (ADR-0032 §11). When one starts, its role's `client` and the engine's `cli_version` are recorded. A role whose views all stand in an invocation starts no client, and its `client` stays `null`.
+2. **When a role's engine client starts.** Engine clients start lazily, inside the first stage that calls them, so an engine that cannot start fails that stage. When one starts, its role's `client` and the engine's `cli_version` are recorded. A role whose views all stand in an invocation starts no client, and its `client` stays `null`.
 3. **When the invocation ends.** Its `ended_at` and `outcome` are recorded (below), and so is the run's `ended_at`. Then the event that closes the invocation's events (`run-end`, or `run-interrupted` for Ctrl-C) gives the same `outcome` and `reason`, however the invocation ended, a paused pass included (docs/LLM_CACHE.md).
 
 A model named by an alias is refused before anything is written (below).
@@ -44,10 +44,10 @@ The settings a run keeps are `mode`, `project_stage`, `engine`, `roles`, `corpus
 
 | May change | Why |
 | --- | --- |
-| `roles.*.refresh`, `config.refresh` | A refresh belongs to its invocation (ADR-0032 §7) |
+| `roles.*.refresh`, `config.refresh` | A refresh belongs to its invocation ([controls](LLM_CACHE.md#controls)) |
 | `config.chunk_concurrency`, `config.extract_concurrency` | How many calls run at once shapes pacing, not what is made |
 | `engine.cli_version`, `roles.*.client` | What the engine applies is checked when a client starts |
-| `cache` | The cache only saves engine calls (ADR-0032 §1) |
+| `cache` | The cache only saves engine calls ([the LLM cache](LLM_CACHE.md)) |
 
 A `run.json` written before format 1 lacks these settings, so a run refuses to resume from one.
 
@@ -86,7 +86,7 @@ A reader checks `format`. A later format may add fields; a reader that meets fie
 | `config` | Declared generation settings: engine, language, fallback language, efforts, extraction model, refresh, role epochs, chunk concurrency and optional `slide_vision` source selections |
 | `pacing` | A scratch run's: the engine's pacing, as the latest invocation ran it (not a setting it keeps): `reserve`, the share of each usage window left to development sessions (`$YIZKR_CLAUDE_RESERVE`), and `max_wait`, the longest a call waits for the subscription, in seconds (`$YIZKR_CLAUDE_MAX_WAIT`); `null` for the API engine and for a borrowed engine |
 | `scratch` | A scratch run's latest invocation (not a setting it keeps): `until` (the stage it was asked to stop after, or `null`), `canaries` (the SHA-1s of the documents that went first, and of the first excerpt of the invocation, added as it is found), `corpus_stages` (the names of those registered, which the live monitor lists with `until` as the corpus stages the invocation is to run), `past_barrier_only` and, when it is true, `code` (the invocation's own code, see above), and `complete` (whether it went through every stage there is, which `yizkr scratch run` reads to resume the latest run or start a new one) |
-| `documents` | One entry per planned document, `{sha1, file, kind, stages}`: its media SHA-1, its file name, its slice (`text`, `media`, `pdf`, `presentation`, `gedcom`, `excerpt`) and the stages planned for it. An excerpt is an eligible independent PDF/PPTX image with a retained document reading, including an illegible reading; readings whose pages are all blank or not document pages produce no excerpt. Size, page coverage and visible placement do not determine source ownership ([container sources](ARTIFACTS.md#container-sources-adr-0008)). It is added as its container's transcription finds it, under its bound owner's SHA-1; an invocation plans the excerpts its directories hold from its start. A document whose source or `state.json` cannot be read is not planned; a `document-failed` event names it (docs/LLM_CACHE.md) |
+| `documents` | One entry per planned document, `{sha1, file, kind, stages}`: its media SHA-1, its file name, its slice (`text`, `media`, `pdf`, `presentation`, `gedcom`, `excerpt`) and the stages planned for it. An excerpt is an eligible independent PDF/PPTX image with a retained document reading, including an illegible reading; readings whose pages are all blank or not document pages produce no excerpt. Size, page coverage and visible placement do not determine source ownership ([container sources](ARTIFACTS.md#container-sources)). It is added as its container's transcription finds it, under its bound owner's SHA-1; an invocation plans the excerpts its directories hold from its start. A document whose source or `state.json` cannot be read is not planned; a `document-failed` event names it (docs/LLM_CACHE.md) |
 | `started_at` | When the first invocation started (UTC, ISO 8601, to the second) |
 | `ended_at` | When the latest invocation ended; `null` while it runs, or when it was killed |
 | `invocations` | One entry per invocation, in order, see below |

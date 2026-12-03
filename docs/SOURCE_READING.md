@@ -15,7 +15,7 @@ A reading preserves what a source says, its location and uncertainty, before [ex
 
 These are shared [stage operations](ARCHITECTURE.md#shared-document-stage-operations), used by the [reviewed one-source workflow](SOURCE_INGESTION.md) and the [whole-corpus workflow](SCRATCH_WORKFLOW.md). Direct callers and the whole-corpus driver can select [PPTX slides for vision](#pptx-selected-slide-vision) with constrained native-block ordering for supported mixed slides. Native XML remains the default; an opt-in [layout policy](#pptx-layout-routing) selects supported spatial text layouts automatically. The HTR adapter is a stub, not another supported reading engine.
 
-### Structured vision record (ADR-0037)
+### Structured vision record
 
 The complete answer must be one JSON object, optionally inside a single unlabelled, `json` or `text` fence. Prose surrounding that object fails parsing. For Claude Code, answer assembly uses assistant text after the last tool result, excluding earlier narration; consecutive text turns without another tool result are joined.
 
@@ -41,7 +41,7 @@ Vision text uses `[Page N]` markers; PPTX assembly uses `[Slide N]`. `Transcribe
 
 Extraction prompts display a known printed identifier beside its physical marker without adding lines. Claims cite the physical page; code supplies any corresponding printed-page locator from the reading, rather than trusting a model-generated value. Blank/unknown printed identifiers and non-single-page locators do not gain a guessed number. Printed numbers describe the cited physical page, including a spread whose only visible number belongs to one half.
 
-Every original embedded image is an independent source, including full-page PDF scans and PPTX background assignments. Its reading and printed numbers belong to that image, while placement records locate it within the container. Native shapes remain container content. A generated page render is a representation of its constituent sources; it does not turn several owners into one witness. Located `source_context` separates body, speaker-note and image support. Unsupported or ambiguous attribution remains explicit; see [artifact ownership](ARTIFACTS.md#container-sources-adr-0008) and [shared source consumers](ARCHITECTURE.md#shared-source-consumers).
+Every original embedded image is an independent source, including full-page PDF scans and PPTX background assignments. Its reading and printed numbers belong to that image, while placement records locate it within the container. Native shapes remain container content. A generated page render is a representation of its constituent sources; it does not turn several owners into one witness. Located `source_context` separates body, speaker-note and image support. Unsupported or ambiguous attribution remains explicit; see [artifact ownership](ARTIFACTS.md#container-sources) and [shared source consumers](ARCHITECTURE.md#shared-source-consumers).
 
 ### PDF reading limits
 
@@ -174,7 +174,7 @@ With a valid record, wording signatures in source text or reader notes only flag
 
 Reused views from checked reading routes and cached model answers undergo current validation, with flags recomputed rather than trusted from storage. Curator corrections are exempt from model-answer quality checks; source identity and exclusion admission still apply. A rejected cached response can be replaced by one fresh call in the same attempt; a newly failed answer is not retried indefinitely. Record content, including class, statuses, printed numbers, languages and notes, affects downstream freshness. Producer metadata and check flags are excluded from the transcription's semantic content hash. [Persisted-view rules](ARCHITECTURE.md#persisted-views-and-model-response-reuse) describe regeneration and review preservation.
 
-## Language selection (ADR-0015)
+## Language selection
 
 The run and CLI default to `--language auto`, with `--fallback-language en`. An explicit language forces the document-level code; it does not ask transcription to translate.
 
@@ -183,7 +183,7 @@ The run and CLI default to `--language auto`, with `--fallback-language en`. An 
 
 Resolution is recorded as `override`, `record`, `detected` or `fallback`, with confidence where applicable. This is one document-level hint; extraction can give each supporting excerpt its own language. Low-level transcriber constructors default to explicit `en`, so direct callers wanting detection must request `auto`.
 
-## Inference configuration (ADR-0016)
+## Inference configuration
 
 Model and effort are caller configuration, not properties of a source. The scratch CLI applies these defaults:
 

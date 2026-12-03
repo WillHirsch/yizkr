@@ -2,7 +2,7 @@
 
 Extraction turns a located source reading into proposed claims. It does not establish historical truth, persistent identity or human approval. The [contract](CONTRACT.md) governs those boundaries; [modeling conventions](MODELING.md) define vocabulary and evidence semantics. [Shared document operations](ARCHITECTURE.md#shared-document-stage-operations) serve both the whole-corpus driver and the [reviewed one-source workflow](SOURCE_INGESTION.md).
 
-## Entity-first and chunked extraction (ADR-0006, ADR-0007)
+## Entity-first and chunked extraction
 
 `pipeline.text_stages.extract(ExtractionRequest, client)` takes a `Transcription`, matching `ArtifactRef`, explicit strategy/settings and optional interpretation context. It borrows the caller's model client and has no graph client. Context is a separate declared input: it can explain a continuation across sources, but cannot supply another source's quotation as evidence owned by the target. Source ownership and page/placement locations come from [verified reading context](SOURCE_READING.md#pages-media-and-source-ownership), not model-invented identifiers. Structured genealogy exports use [deterministic GEDCOM derivation](GEDCOM.md).
 
@@ -51,7 +51,7 @@ For chunked extraction, an explicitly supplied state directory receives `coverag
 
 When preparation reading is enabled, the manifest also reads any statement that the document's own text was machine-assisted. A curator pointer must quote an actual passage; it directs the reading without deciding its meaning. Deterministic postprocessing removes model-supplied markers and adds `machine_assisted` only under the validated preparation reading, with the statement's separate source reference. A passage-limited statement marks only claims whose excerpts occur wholly within its scope; unlocated/straddling cases remain unmarked and visible. No marker is inferred from writing style or inherited by independently sourced embedded material.
 
-## Schema gaps and critique (ADR-0013)
+## Schema gaps and critique
 
 ### A. Unclassified entities
 
@@ -69,9 +69,9 @@ The critic is given the vocabulary that extraction is offered: its prompt lists 
 
 An unfinished critic retains available findings and an explicit incomplete status. The reviewed one-source workflow requires completion before registration/review, while a completed critic's warnings remain advisory. Critic silence is not evidence that all claims are correct, and an empty batch needs no critic model call.
 
-## Machine uncertainty and judgment (ADR-0023)
+## Machine uncertainty and judgment
 
-Source uncertainty and machine uncertainty mean different things. Preserve the source's precision, explicit ranges and circa wording in the assertion. Do not narrow a date beyond the source, or round it to disguise uncertainty about the reading. An ambiguous interpretation must not become an apparently resolved value or falsely coarser source precision. See [time modeling](LIFE_EVENTS.md#dates-and-bounds-adr-0034) for supported values and bounds.
+Source uncertainty and machine uncertainty mean different things. Preserve the source's precision, explicit ranges and circa wording in the assertion. Do not narrow a date beyond the source, or round it to disguise uncertainty about the reading. An ambiguous interpretation must not become an apparently resolved value or falsely coarser source precision. See [time modeling](LIFE_EVENTS.md#dates-and-bounds) for supported values and bounds.
 
 Optional claim confidence is review metadata, not graph confidence or approval. An entity or claim can also carry a judgment note: a category (`kind`, `relation`, `date_reading`, `identity`, `other`) and a sentence explaining a call a careful reader could make differently. Notes describe the extractor's interpretation; they are not calibrated probabilities, source uncertainty or a substitute for evidence. Absence of a note establishes no certainty.
 
@@ -81,7 +81,7 @@ Genuine disagreement may occur within one source as well as between sources. Rev
 
 ## Reconciliation and authority
 
-Graph matching blocks candidates by kind and shared whole-name forms. [Candidate generation and structural exclusions](MENTIONS_AND_MATCHING.md#matching-candidates-and-structural-exclusions-adr-0017) describes the name keys, supplied-fact limitations and distinction from corpus clustering. Birth-date disagreement remains evidence for review, not an automatic graph-candidate exclusion. Adjudication sees explicit candidates and relational evidence rather than searching the graph itself.
+Graph matching blocks candidates by kind and shared whole-name forms. [Candidate generation and structural exclusions](MENTIONS_AND_MATCHING.md#matching-candidates-and-structural-exclusions) describes the name keys, supplied-fact limitations and distinction from corpus clustering. Birth-date disagreement remains evidence for review, not an automatic graph-candidate exclusion. Adjudication sees explicit candidates and relational evidence rather than searching the graph itself.
 
 Use [recorded graph matching and durable review](IDENTITY_REVIEW.md#record-graph-context-and-inspect-later-cohort-matches) for the candidate evidence shown with each identity choice; the matcher derives no proposal itself. A saved projection or an empty candidate list grants no creation permission. Retained assignment and historical-claim application recheck current state and require separate scoped approvals. Labels and cached model verdicts supply neither authority.
 
