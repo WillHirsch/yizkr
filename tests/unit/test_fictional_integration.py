@@ -2013,7 +2013,9 @@ def faulty_evidence(fault: str, root: Path):
     elif fault == "another run":
         edit(target, lambda evidence: evidence.update(github_run_id="4243"))
     elif fault == "base digest absent":
-        edit_all(target, "base_images", {})
+        # No build named it, so the jobs agree on its absence.
+        for folder in folders.values():
+            edit_all(folder, "base_images", {})
     elif fault == "another base digest":
         edit_all(
             target, "base_images", {"fictional/base:1": "sha256:" + "c" * 64}
