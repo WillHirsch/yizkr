@@ -15,11 +15,13 @@ its time from start to end. It gives the attempt's time over the jobs it
 ran, from the start of the first to the end of the last lane job, and says
 how many of the lane jobs it ran when it did not run them all.
 
-An attempt whose offline job failed or was cancelled lists its lane jobs as
-one record that never ran, under the matrix job's unexpanded name, skipped
-or cancelled. An attempt whose offline job passed, as every attempt the
-aggregate runs in, does not list that record, so it is none of that
-attempt's lane jobs.
+An attempt in which the lane jobs did not run, because its offline job
+failed or was cancelled or its change is prose-only, lists them as one
+record under the matrix job's unexpanded name, skipped or cancelled. Every
+attempt the aggregate runs in, whose offline job passed on a change that
+is not prose-only, lists the expanded lane jobs instead, run or carried
+over, and not that record, so the record is none of that attempt's lane
+jobs.
 
 The times are reported, not checked. Records it cannot read make it exit 1,
 with the reason on standard error and nothing on standard output.
