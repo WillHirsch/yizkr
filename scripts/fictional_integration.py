@@ -8,9 +8,14 @@ runs on its own fresh stack, and every run tears down its own stacks, including
 on failure or a first SIGINT or SIGTERM. With `--hand-off`, as CI runs it, a
 signal instead reaps the run's CLIs and leaves the stacks to `down`. `down`
 recovers resources after a hand-off or a hard kill, and with `--wait-for-lock`
-waits for a running invocation to exit; `list` prints the declared groups and
-cases. With `--measure`, `run` and `down` take the opt-in measurement cases
-instead of the required ones, and `run` writes the report each records.
+waits for a running invocation to exit. `run` and `down` take every declared
+group, or with `--group` only those named, as each of CI's lane jobs runs its
+share; the other groups' stacks are torn down as cleanup only. `list` prints
+the declared groups and cases and CI's lane jobs, and `list --json` the jobs
+for CI's matrix. `verify` checks the evidence of every lane job of a CI run
+together and writes the aggregate evidence. With `--measure`, `run` and `down`
+take the opt-in measurement cases instead of the required ones, and `run`
+writes the report each records.
 """
 
 from __future__ import annotations
