@@ -103,7 +103,7 @@ WHITESPACE = LINE_BREAKS + "".join(
     )
 )
 # a line break in a text value, a CR LF pair being one (_one_line), and a
-# run of whitespace (_hint_text in yizkr.pipeline.writer)
+# run of whitespace (hint_text in yizkr.pipeline.claim_statements)
 _LINE_BREAK = re.compile("\r\n|[" + LINE_BREAKS + "]")
 WHITESPACE_RUN = re.compile("[" + WHITESPACE + "]+")
 # How Wikibase trims a term (StringNormalizer::trimToNFC, whose
@@ -214,7 +214,7 @@ def stored_string(text: str) -> str:
 
     The writer sends the batch's text in this form: a claim's string,
     external-id and monolingual text values and qualifiers, an entity's
-    type hint (_hint_text in yizkr.pipeline.writer), and a reference
+    type hint (hint_text in yizkr.pipeline.claim_statements), and a reference
     block's page number, printed page number, region and excerpt
     (locator_text). A label, description or alias goes in the form the
     instance keeps a term in, which is in NFC too (term_text).

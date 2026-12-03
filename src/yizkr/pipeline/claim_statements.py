@@ -17,7 +17,9 @@ resolves a vocabulary item or a QID alone
 
 A statement is the claim's value as its main snak, with its qualifiers
 in their order (`statement`). Its text goes in the form the instance
-keeps text in (yizkr.pipeline.text_storage). Its reference blocks are
+keeps text in (yizkr.pipeline.text_storage); an entity's type hint, the
+value of a `type hint` statement, goes in the form `hint_text` gives, or
+not at all (`sent_hint`). Its reference blocks are
 given by name (`references`, ReferenceBlocks): the source block, `stated
 in` the artifact with the claim's locators and excerpt; the process
 block, `inferred from extraction run` the run item with the claim's
@@ -82,6 +84,8 @@ from yizkr.model.schema import load_acceptance
 from yizkr.pipeline.claim_naming import claim_id
 from yizkr.pipeline.text_storage import (
     TEXT_LIMIT,
+    WHITESPACE_RUN,
+    cleaned_up,
     unknown_characters,
 )
 from yizkr.pipeline.text_storage import locator_text as _locator_text
@@ -475,6 +479,34 @@ def sent_note(note: JudgementNote | None) -> str:
     if note is None or unknown_characters(note.text):
         return ""
     return _locator_text(note.text)
+
+
+def hint_text(text: str) -> str:
+    """An entity's type hint as the writers send it: in the form the
+    instance keeps text in (_stored_string), each run of whitespace in it
+    (WHITESPACE, a line break or a tab among them) made one space, none at
+    either end, and then cleaned up as the instance cleans up a string
+    value (cleaned_up). A type hint is free text, which the map-bound
+    writer compares ignoring its spacing (normalized_type_hint in
+    yizkr.pipeline.writer), so its spacing says nothing a writer keeps,
+    and its words go as they are. The hint a writer compares with an
+    item's is the one it sends, so it is the one the instance gives back,
+    and a re-run finds the statement written for it. Empty when the hint
+    is whitespace alone, which gives no hint."""
+    return cleaned_up(WHITESPACE_RUN.sub(" ", _stored_string(text)).strip(" "))
+
+
+def sent_hint(text: str) -> str:
+    """An entity's type hint as the writers record it (hint_text), or ""
+    when they leave the hint out: one over TEXT_LIMIT, or holding a
+    character Python's Unicode tables do not know (unknown_characters),
+    which the instance may keep in another form. The map-bound writer
+    warns of each before its first write; claim review refuses to propose
+    one (yizkr.pipeline.claim_review)."""
+    hint = hint_text(text)
+    if len(hint) > TEXT_LIMIT or unknown_characters(hint):
+        return ""
+    return hint
 
 
 @dataclass(frozen=True)

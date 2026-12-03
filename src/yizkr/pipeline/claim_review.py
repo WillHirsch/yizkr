@@ -6,6 +6,12 @@ publishes graph effects. Local claim indices select inputs only; durable
 approval binds the complete canonical meaning and located support. A caller
 prepares explicit selections, all or nothing, or every claim of named sources,
 each of which is then prepared or refused with its reason code.
+
+Besides the claims of a batch, a mention's kind and type hint are proposed
+as claims of their own (KindSelection): an `instance of` from its entity
+record's kind and a `type hint` from its record's hint, each supported by
+the mention's verified located occurrence and approved by its own claim
+decision. An identity decision approves neither.
 """
 
 from __future__ import annotations
@@ -16,17 +22,20 @@ from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from yizkr.claims import (
     ArtifactRef,
     Claim,
+    EntityRecord,
     ItemValue,
     LocalRef,
+    MonolingualText,
     QidRef,
     SourceReference,
+    StringValue,
     VocabRef,
     validate_against_manifest,
     widowhood_review_notes,
@@ -36,6 +45,7 @@ from yizkr.core.identity_assignments import AssignmentSnapshot, record_digest
 from yizkr.core.review_records import source_scope_data
 from yizkr.core.write_recovery import CreationRefused, CreationRegistry
 from yizkr.pipeline.assignment_stages import assignment_review_scope
+from yizkr.pipeline.claim_statements import hint_text, sent_hint
 from yizkr.pipeline.identity_review import (
     ClaimDecision,
     ClaimDecisionInput,
@@ -76,7 +86,9 @@ LOCATION_REFUSALS = (
 # roles (the references the claim makes), assignments (each role's accepted
 # assignment and verified binding), identity_review (the current review those
 # assignments rest on) and admission (whether the claim is one this review
-# takes). The checks below raise them as ClaimRefused.
+# takes; for a mention's kind, whether the instance's vocabulary has its
+# item, and for its type hint, whether the instance keeps it as the writers
+# send it). The checks below raise them as ClaimRefused.
 REFUSAL_CATEGORIES = {
     "no_reading": "support",
     "other_artifact": "support",
@@ -97,6 +109,8 @@ REFUSAL_CATEGORIES = {
     "validation": "admission",
     "resolved_claim": "admission",
     "resolved_entities": "admission",
+    "kind_not_in_vocabulary": "admission",
+    "type_hint_not_kept": "admission",
 }
 
 
@@ -124,16 +138,59 @@ class ClaimRefusal:
         return REFUSAL_CATEGORIES[self.code]
 
 
+@dataclass(frozen=True)
+class KindRefusal:
+    """A mention's kind or type hint, of a named source, that preparation
+    refused, and why."""
+
+    artifact_sha1: str
+    local_id: str
+    part: Literal["kind", "type_hint"]
+    code: str
+    message: str
+
+    @property
+    def category(self) -> str:
+        return REFUSAL_CATEGORIES[self.code]
+
+
 class ClaimSelection(BaseModel):
+    """A claim of a source's batch, by its index in `batch.claims`."""
+
     model_config = ConfigDict(extra="forbid", frozen=True)
     artifact_sha1: str = Field(pattern=r"^[0-9a-f]{40}$")
     index: int = Field(ge=0)
     warnings: tuple[str, ...] = ()
 
+    @property
+    def key(self) -> tuple:
+        """What the selection selects, apart from the caller's warnings."""
+        return (self.artifact_sha1, self.index)
+
+
+class KindSelection(BaseModel):
+    """A mention's kind (`part` "kind", an `instance of` its entity
+    record's kind) or type hint (`part` "type_hint", a `type hint` its
+    record's hint), by its source's SHA-1 and its local id."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    artifact_sha1: str = Field(pattern=r"^[0-9a-f]{40}$")
+    local_id: str = Field(min_length=1)
+    part: Literal["kind", "type_hint"]
+    warnings: tuple[str, ...] = ()
+
+    @property
+    def key(self) -> tuple:
+        """What the selection selects, apart from the caller's warnings."""
+        return (self.artifact_sha1, self.local_id, self.part)
+
+
+Selection = ClaimSelection | KindSelection
+
 
 @dataclass(frozen=True)
 class PreparedClaim:
-    selection: ClaimSelection
+    selection: Selection
     claim: Claim
     roles: tuple[ClaimRole, ...]
     basis: dict[str, Any]
@@ -145,12 +202,12 @@ class PreparedClaim:
 @dataclass(frozen=True)
 class PreparedClaimReview:
     request: ReviewRequest
-    selections: tuple[ClaimSelection, ...]
+    selections: tuple[Selection, ...]
     identity: PreparedReview
     claims: tuple[PreparedClaim, ...]
     artifact_qids: dict[str, str]
     assignment_head: str | None
-    refusals: tuple[ClaimRefusal, ...] = ()
+    refusals: tuple[ClaimRefusal | KindRefusal, ...] = ()
 
 
 def _canonical(value: Any) -> Any:
@@ -456,6 +513,8 @@ class _Authority:
     artifact_qids: dict[str, str]
     artifact_bindings: dict[str, dict[str, Any]]
     unbound: dict[str, str]
+    # the instance's vocabulary items, by manifest key
+    items: dict[str, str]
 
 
 def _authority(
@@ -476,7 +535,7 @@ def _authority(
         raise ReviewRefused(
             "claim approval requires an established deployment generation"
         )
-    properties, _ = registry.client.vocabulary()
+    properties, items = registry.client.vocabulary()
     owners = source_owners(registry.client, properties["media_sha1"], cited)
     qids = {sha1: qid for sha1, qid in owners.items() if qid is not None}
     bindings, unbound = {}, {}
@@ -499,7 +558,7 @@ def _authority(
             # A changed deployment generation refuses the call itself.
             registry.check_generation()
             unbound[sha1] = str(exc)
-    return _Authority(identity, snapshot, qids, bindings, unbound)
+    return _Authority(identity, snapshot, qids, bindings, unbound, items)
 
 
 def _registered(
@@ -524,13 +583,16 @@ def _admit_claim(
     store: ReviewStore,
     registry: CreationRegistry,
     authority: _Authority,
-    selection: ClaimSelection,
+    selection: Selection,
     source: ReviewSource,
     claim: Claim,
+    located: dict[str, Any] | None = None,
 ) -> tuple:
     """Check one claim of a registered source against current authority.
 
-    Nothing is stored here.
+    A claim of the batch is located in the reading (locate_support); a
+    mention's kind or type hint comes with `located`, its mention's
+    verified occurrence (_kind_claim). Nothing is stored here.
     """
     if isinstance(claim.subject, ArtifactRef):
         _registered(
@@ -688,7 +750,8 @@ def _admit_claim(
                     "decision_revoked",
                     "accepted assignment decision was revoked or replaced",
                 )
-    located = locate_support(claim.source, source.reading)
+    if located is None:
+        located = locate_support(claim.source, source.reading)
     circumstance = (
         locate_support(claim.circumstance_source, source.reading)
         if claim.circumstance_source
@@ -765,10 +828,12 @@ def _admit_claim(
     )
 
 
-def _admitted(store, registry, authority, selection, source, claim):
+def _admitted(
+    store, registry, authority, selection, source, claim, located=None
+):
     try:
         return _admit_claim(
-            store, registry, authority, selection, source, claim
+            store, registry, authority, selection, source, claim, located
         )
     except CreationRefused as exc:
         # A changed deployment generation refuses the call itself.
@@ -776,19 +841,141 @@ def _admitted(store, registry, authority, selection, source, claim):
         raise ClaimRefused("binding_unverified", str(exc)) from exc
 
 
+def _kind_parts(record: EntityRecord) -> tuple[str, ...]:
+    """What a mention's entity record gives to propose: its kind, and its
+    type hint where it gives one; a hint of whitespace alone gives none."""
+    if hint_text(record.type_hint or ""):
+        return ("kind", "type_hint")
+    return ("kind",)
+
+
+def _kind_record(
+    source: ReviewSource, selection: KindSelection
+) -> EntityRecord:
+    """The entity record a kind selection names in its source's batch."""
+    record = next(
+        (r for r in source.batch.entities if r.id == selection.local_id),
+        None,
+    )
+    if record is None or selection.part not in _kind_parts(record):
+        raise ReviewRefused("claim selection is absent from current products")
+    return record
+
+
+def _admit_kind_product(record: EntityRecord, part: str) -> None:
+    """Refuse a type hint the instance cannot keep as the writers send it
+    (sent_hint)."""
+    if part == "type_hint" and not sent_hint(record.type_hint or ""):
+        raise ClaimRefused(
+            "type_hint_not_kept",
+            "mention's type hint is one the instance cannot keep as it is",
+        )
+
+
+def _kind_claim(
+    authority: _Authority,
+    selection: KindSelection,
+    source: ReviewSource,
+    record: EntityRecord,
+) -> tuple[Claim, dict[str, Any]]:
+    """A mention's kind or type hint as a claim about the mention, with its
+    support located at the mention's verified occurrence (its anchor).
+
+    The kind is an `instance of` the record's kind and carries the record's
+    judgement note, which application writes in its process block; the
+    type hint is a `type hint` in the form the writers send it (sent_hint)
+    and carries no note. The source reference cites the mention's own
+    source, with the occurrence's quote as its excerpt and its physical
+    page, with that page's printed number, or its source part. The quote is
+    not looked for in the reading again (locate_support): the anchor is
+    already unique within its scope.
+    """
+    if selection.part == "kind" and record.kind not in authority.items:
+        raise ClaimRefused(
+            "kind_not_in_vocabulary",
+            "mention's kind has no item in the instance's vocabulary",
+        )
+    mention = authority.identity.mentions.get(
+        (source.artifact_sha1, record.id)
+    )
+    if (
+        mention is None
+        or mention.observation.anchor is None
+        or mention.observation.limitations
+    ):
+        raise ClaimRefused(
+            "mention_not_located",
+            "mention lacks a unique current source occurrence",
+        )
+    anchor = mention.observation.anchor
+    reading = source.reading
+    page = anchor.physical_page
+    printed = reading.printed_pages().get(page) if page is not None else None
+    reference = SourceReference(
+        artifact=ArtifactRef(sha1=source.artifact_sha1),
+        page_number=None if page is None else str(page),
+        printed_page_number=printed if printed and printed.strip() else None,
+        transcription_excerpt=MonolingualText(
+            text=anchor.quote, language=reading.language
+        ),
+        support=anchor.support.model_copy(deep=True)
+        if anchor.support
+        else None,
+    )
+    subject = LocalRef(local_id=record.id)
+    if selection.part == "kind":
+        claim = Claim(
+            subject=subject,
+            property="instance_of",
+            value=ItemValue(value=VocabRef(key=record.kind)),
+            source=reference,
+            note=record.note,
+        )
+    else:
+        claim = Claim(
+            subject=subject,
+            property="type_hint",
+            value=StringValue(value=sent_hint(record.type_hint or "")),
+            source=reference,
+        )
+    _admit_product(source, claim)
+    material = reference.model_dump(mode="json")
+    if reference.support:
+        material["support"] = _support_material(material["support"])
+    return claim, {
+        "material": _canonical(material),
+        "physical_page": page,
+        "reading_sha256": reading_digest(reading),
+        "start": anchor.quote_start,
+        "end": anchor.quote_end,
+    }
+
+
+def _admitted_kind(store, registry, authority, selection, source, record):
+    """Admit a mention's kind or type hint as _admitted admits a claim; its
+    provenance keeps the entity record it comes from."""
+    claim, located = _kind_claim(authority, selection, source, record)
+    admitted = _admitted(
+        store, registry, authority, selection, source, claim, located
+    )
+    admitted[4]["entity_record"] = record.model_dump(mode="json")
+    return admitted
+
+
 def _proposed(
     store: ReviewStore,
     request: ReviewRequest,
     authority: _Authority,
     pending: Sequence[tuple],
-    selections: tuple[ClaimSelection, ...],
-    refusals: tuple[ClaimRefusal, ...],
+    selections: tuple[Selection, ...],
+    refusals: tuple[ClaimRefusal | KindRefusal, ...],
 ) -> PreparedClaimReview:
     prepared = []
     for selection, claim, roles, basis, provenance in pending:
-        proposal = store.propose_claim(
-            basis, origin={"source_artifact": selection.artifact_sha1}
-        )
+        origin = {"source_artifact": selection.artifact_sha1}
+        if isinstance(selection, KindSelection):
+            origin |= {"local_id": selection.local_id, "part": selection.part}
+        proposal = store.propose_claim(basis, origin=origin)
         prepared.append(
             PreparedClaim(
                 selection,
@@ -819,22 +1006,27 @@ def prepare_claim_review(
     request: ReviewRequest,
     registry: CreationRegistry,
     *,
-    selections: tuple[ClaimSelection, ...],
+    selections: tuple[Selection, ...],
 ) -> PreparedClaimReview:
     """Prepare explicit claims; identity consent is not claim approval.
 
-    Any selected claim that cannot be prepared refuses the whole call with its
-    ClaimRefused, and no claim proposal is stored. The checks of every
-    selection's products run before the checks against current authority,
-    and each phase takes the selections in order, so the claim the refusal
-    names is not necessarily the first selection that fails. An empty or
-    repeated selection raises a plain ReviewRefused before any check, and so
-    does a selection absent from current products unless an earlier
-    selection has already failed its product checks.
+    A selection is a claim of a batch (ClaimSelection) or a mention's kind
+    or type hint (KindSelection). Any selection that cannot be prepared
+    refuses the whole call with its ClaimRefused, and no claim proposal is
+    stored. The checks of every selection's products run before the checks
+    against current authority, and each phase takes the selections in
+    order, so the claim the refusal names is not necessarily the first
+    selection that fails. A kind or type hint's products are its source's
+    reading and entity records and, for a type hint, whether the instance
+    keeps it; the vocabulary, its mention's location and the manifest
+    validation of the claim it makes are checked against authority. An
+    empty or repeated selection raises a plain ReviewRefused before any
+    check, and so does a selection absent from current products, a kind
+    selection naming no entity record of its source or a type hint its
+    record does not give among them, unless an earlier selection has
+    already failed its product checks.
     """
-    if not selections or len(
-        {(s.artifact_sha1, s.index) for s in selections}
-    ) != len(selections):
+    if not selections or len({s.key for s in selections}) != len(selections):
         raise ReviewRefused("claim review needs a nonempty, unique selection")
     sources = {source.artifact_sha1: source for source in request.sources}
     concerns = {
@@ -844,6 +1036,16 @@ def prepare_claim_review(
     selected = []
     for selection in selections:
         source = sources.get(selection.artifact_sha1)
+        if isinstance(selection, KindSelection):
+            if source is None:
+                raise ReviewRefused(
+                    "claim selection is absent from current products"
+                )
+            record = _kind_record(source, selection)
+            _admit_source(source)
+            _admit_kind_product(record, selection.part)
+            selected.append((selection, source, record))
+            continue
         if source is None or selection.index >= len(source.batch.claims):
             raise ReviewRefused(
                 "claim selection is absent from current products"
@@ -859,13 +1061,22 @@ def prepare_claim_review(
         store,
         request,
         registry,
-        set().union(*(_cited(source, claim) for _, source, claim in selected)),
+        set().union(
+            *(
+                {source.artifact_sha1}
+                if isinstance(selection, KindSelection)
+                else _cited(source, claim)
+                for selection, source, claim in selected
+            )
+        ),
     )
     pending = []
-    for selection, source, claim in selected:
+    for selection, source, item in selected:
         _registered_source(authority, source)
         pending.append(
-            _admitted(store, registry, authority, selection, source, claim)
+            _admitted_kind(store, registry, authority, selection, source, item)
+            if isinstance(selection, KindSelection)
+            else _admitted(store, registry, authority, selection, source, item)
         )
     # No proposal mutation until every selected claim has passed admission.
     return _proposed(store, request, authority, pending, selections, ())
@@ -878,6 +1089,7 @@ def prepare_source_claims(
     *,
     sources: Sequence[str],
     warnings: Mapping[tuple[str, int], Sequence[str]] | None = None,
+    kinds: bool = False,
 ) -> PreparedClaimReview:
     """Prepare every claim of the named sources, refusing claims one by one.
 
@@ -885,14 +1097,18 @@ def prepare_source_claims(
     other sources are identity context only. `warnings` gives the caller's
     warnings for a claim, keyed by its source's SHA-1 and its index. Each
     claim is prepared or listed in `refusals` with its reason code, and a
-    refused claim stores no proposal and stops no other claim. A problem of
-    one source (its reading, its entity records, its registration or its
-    creation binding) is checked before any check of a single claim, so it
-    refuses each of that source's claims under its own code and no other
-    source's. A request that prepare_review refuses, or no established
-    deployment generation, refuses the whole call. The result's selections are
-    its prepared claims', and an explicit preparation of one gives the same
-    proposal.
+    refused claim stores no proposal and stops no other claim. With
+    `kinds`, so is the kind of each mention a named source's entity records
+    give, and its type hint where its record gives one, after that
+    source's claims: a refused one is listed as a KindRefusal, by its
+    source's SHA-1, local id and part. A problem of one source (its
+    reading, its entity records, its registration or its creation binding)
+    is checked before any check of a single claim, so it refuses each of
+    that source's claims, kinds and type hints under its own code and no
+    other source's. A request that prepare_review refuses, or no
+    established deployment generation, refuses the whole call. The result's
+    selections are its prepared claims', and an explicit preparation of one
+    gives the same proposal.
     """
     named = tuple(sources)
     products = {source.artifact_sha1: source for source in request.sources}
@@ -912,21 +1128,28 @@ def prepare_source_claims(
         raise ReviewRefused(
             "claim warnings name a claim absent from the named sources"
         )
+    cited = set().union(
+        *(
+            _cited(products[sha1], claim)
+            for sha1 in named
+            for claim in products[sha1].batch.claims
+        )
+    )
     authority = _authority(
-        store,
-        request,
-        registry,
-        set().union(
-            *(
-                _cited(products[sha1], claim)
-                for sha1 in named
-                for claim in products[sha1].batch.claims
-            )
-        ),
+        store, request, registry, cited | set(named) if kinds else cited
     )
     refusals, pending = [], []
     for sha1 in named:
         source = products[sha1]
+        parts = (
+            [
+                (record, part)
+                for record in source.batch.entities
+                for part in _kind_parts(record)
+            ]
+            if kinds
+            else []
+        )
         try:
             _admit_source(source)
             _registered_source(authority, source)
@@ -934,6 +1157,10 @@ def prepare_source_claims(
             refusals += [
                 ClaimRefusal(sha1, index, refused.code, str(refused))
                 for index in range(len(source.batch.claims))
+            ]
+            refusals += [
+                KindRefusal(sha1, record.id, part, refused.code, str(refused))
+                for record, part in parts
             ]
             continue
         concerns = widowhood_review_notes(source.batch)
@@ -956,6 +1183,23 @@ def prepare_source_claims(
             except ClaimRefused as refused:
                 refusals.append(
                     ClaimRefusal(sha1, index, refused.code, str(refused))
+                )
+        for record, part in parts:
+            selection = KindSelection(
+                artifact_sha1=sha1, local_id=record.id, part=part
+            )
+            try:
+                _admit_kind_product(record, part)
+                pending.append(
+                    _admitted_kind(
+                        store, registry, authority, selection, source, record
+                    )
+                )
+            except ClaimRefused as refused:
+                refusals.append(
+                    KindRefusal(
+                        sha1, record.id, part, refused.code, str(refused)
+                    )
                 )
     return _proposed(
         store,

@@ -6,7 +6,8 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-from wikibaseintegrator.datatypes import String
+from wikibaseintegrator.datatypes import Item, String
+from wikibaseintegrator.wbi_enums import WikibaseRank
 
 from tests.unit.test_identity_provenance import Wiki
 from yizkr.claims import ArtifactRef, Claim, ClaimBatch
@@ -16,11 +17,14 @@ from yizkr.core.write_recovery import (
     write_existing,
 )
 from yizkr.pipeline.assignment_stages import accept_reviewed_assignments
+from yizkr.pipeline.assignment_writes import apply_reviewed_claims
 from yizkr.pipeline.claim_review import (
     LOCATION_REFUSALS,
     ClaimDecisionInput,
+    ClaimRefusal,
     ClaimRefused,
     ClaimSelection,
+    KindSelection,
     locate_support,
     pin_claim_review,
     prepare_claim_review,
@@ -36,7 +40,7 @@ from yizkr.pipeline.review_stages import (
     ReviewSource,
     prepare_review,
 )
-from yizkr.pipeline.transcribe import Transcription
+from yizkr.pipeline.transcribe import TranscribedPage, Transcription
 
 WHEN = "2026-01-01T12:00:00Z"
 TEXT = "Leopold Löbig gave refuge to Klara Löbig in Rekau."
@@ -83,6 +87,7 @@ def case(tmp_path, request):
             "id": "rekau",
             "label": "Rekau",
             "kind": "place",
+            "type_hint": "town",
             "mention_lines": [1],
         },
     ]
@@ -1287,3 +1292,623 @@ def test_request_problem_still_refuses_whole_source_preparation(case, problem):
     with pytest.raises(ReviewRefused):
         prepare_source_claims(case.store, request, registry, sources=(sha1,))
     assert stored_claim_proposals(case) == 0
+
+
+# -- a mention's kind and type hint -------------------------------------------
+
+INTERVIEW = (
+    "Dad's cousin Leopold was taken the first week of the war and held "
+    "about a month in Peiltal.\n"
+    "The hat shop, the Blue Hat, was gone before 1926.\n"
+    "Nana Maisie next door minded me after school."
+)
+CARD = (
+    "LÖBIG, Ida, née SÖRNE. Born 17.4.1881 at Moshausen.\n"
+    "Son: Leopold LÖBIG, arrested 3.9.1939, held in Peiltal court prison "
+    "until 1.10.1939."
+)
+DIRECTORY = (
+    "Hutmacherei zum Blauen Hut, gegr. 1863, Inh. Sebastian Löbig, "
+    "Brunnenring 35."
+)
+# the Blue Hat's type hint as its record gives it, and as it is kept
+GIVEN_HINT = " hat \t shop"
+HAT_SHOP = "hat shop"
+NOTE = {"category": "identity", "text": "Dad's cousin read as Leopold Löbig"}
+TARGETS = {
+    "leopold": "Leopold Löbig",
+    "peiltal": "Peiltal",
+    "firm": "Hutmacherei zum Blauen Hut",
+}
+
+
+def kind_sources(hint):
+    """Three fictional sources, by key: each one's language, text and
+    mentions, a mention being its local id, label, kind, type hint, note,
+    manifest line and the target it is assigned to (None for none). Gus
+    is not on his line, so his mention has no located occurrence."""
+    return {
+        "interview": (
+            "en",
+            INTERVIEW,
+            [
+                ("leopold", "Leopold", "human", None, NOTE, 1, "leopold"),
+                ("peiltal", "Peiltal", "place", None, None, 1, "peiltal"),
+                (
+                    "blue-hat",
+                    "the Blue Hat",
+                    "unclassified_entity",
+                    hint,
+                    None,
+                    2,
+                    "firm",
+                ),
+                ("nana", "Nana Maisie", "human", None, None, 3, None),
+                ("gus", "Gus", "human", None, None, 1, None),
+            ],
+        ),
+        "card": (
+            "de",
+            CARD,
+            [("leopold", "Leopold LÖBIG", "human", None, None, 2, "leopold")],
+        ),
+        "directory": (
+            "de",
+            DIRECTORY,
+            [
+                (
+                    "firm",
+                    "Hutmacherei zum Blauen Hut",
+                    "organization",
+                    None,
+                    None,
+                    1,
+                    "firm",
+                )
+            ],
+        ),
+    }
+
+
+class WikiWithoutPlaces(Wiki):
+    """A wiki whose vocabulary has no item for the place kind."""
+
+    def vocabulary(self):
+        properties, items = super().vocabulary()
+        del items["place"]
+        return properties, items
+
+
+@pytest.fixture
+def kinds(tmp_path, request):
+    """Three registered sources whose located mentions, except Nana's and
+    Gus's, are assigned to existing items that state no kind. The
+    parameter is the Blue Hat's type hint and the wiki's class."""
+    hint, wiki_class = getattr(request, "param", (GIVEN_HINT, Wiki))
+    wiki = wiki_class(detached=True)
+    registry = CreationRegistry(wiki)
+    properties, items = wiki.vocabulary()
+    sources, sha1s, source_qids, proposals = [], {}, {}, []
+    bindings = {}
+    for target, label in TARGETS.items():
+        entity = wiki.wbi.item.new()
+        entity.labels.set("en", label)
+        bindings[target] = registry.create(
+            {"kind": "fictional-claim-target", "name": target},
+            entity,
+            summary="fixture target",
+        )
+    for key, (language, text, mentions) in kind_sources(hint).items():
+        artifact = ArtifactRef.from_bytes(f"fictional {key}".encode())
+        source_item = wiki.wbi.item.new()
+        source_item.labels.set("en", f"Fictional {key}")
+        source_item.claims.add(
+            String(prop_nr=properties["media_sha1"], value=artifact.sha1)
+        )
+        source_qids[key] = registry.create(
+            {"kind": "source", "sha1": artifact.sha1},
+            source_item,
+            summary="fixture source",
+        ).qid
+        batch = ClaimBatch.model_validate(
+            {
+                "extraction_run": {
+                    "model_identifier": "fictional",
+                    "pipeline_version": "test",
+                    "started_at": WHEN,
+                },
+                "entities": [
+                    {
+                        "id": local_id,
+                        "label": label,
+                        "kind": kind,
+                        "type_hint": type_hint,
+                        "note": note,
+                        "mention_lines": [line],
+                    }
+                    for local_id, label, kind, type_hint, note, line, _ in (
+                        mentions
+                    )
+                ],
+                "claims": [],
+            }
+        )
+        # the card is read as one page, which shows a printed number
+        pages = (
+            [
+                TranscribedPage(
+                    page=1,
+                    start=0,
+                    end=len(text),
+                    printed_page="12",
+                    status="transcribed",
+                    provenance={"method": "text-layer", "engine": "fixture"},
+                )
+            ]
+            if key == "card"
+            else None
+        )
+        reading = Transcription(
+            artifact=artifact,
+            text=text,
+            language=language,
+            engine="fixture",
+            pages=pages,
+        )
+        sources.append(ReviewSource(artifact.sha1, batch, reading))
+        sha1s[key] = artifact.sha1
+        proposals += [
+            ReviewProposal(
+                operation="assign",
+                mentions=(
+                    MentionKey(artifact_sha1=artifact.sha1, local_id=mention),
+                ),
+                target=bindings[target],
+            )
+            for mention, *_, target in mentions
+            if target
+        ]
+    request = ReviewRequest(
+        sources=tuple(sources),
+        proposals=tuple(proposals),
+        current_targets=tuple(bindings.values()),
+    )
+    database = tmp_path / "kinds.sqlite"
+    with ReviewStore(database) as store:
+        for proposal in prepare_review(store, request).proposals:
+            store.decide(
+                proposal.id,
+                proposal.revision,
+                expected_digest=proposal.digest,
+                outcome="approve",
+                actor="curator",
+                time=WHEN,
+            )
+        accept_reviewed_assignments(store, request, registry)
+        yield SimpleNamespace(
+            wiki=wiki,
+            registry=registry,
+            store=store,
+            request=request,
+            database=database,
+            records=tmp_path / "records",
+            sha1s=sha1s,
+            source_qids=source_qids,
+            bindings=bindings,
+            properties=properties,
+            items=items,
+        )
+
+
+def selected(kinds, key, local_id, part="kind"):
+    return KindSelection(
+        artifact_sha1=kinds.sha1s[key], local_id=local_id, part=part
+    )
+
+
+def prepare_kinds(kinds, *selections):
+    return prepare_claim_review(
+        kinds.store, kinds.request, kinds.registry, selections=selections
+    )
+
+
+def apply_kinds(kinds, *selections):
+    approve(kinds, prepare_kinds(kinds, *selections))
+    return apply_reviewed_claims(
+        kinds.store,
+        prepare_kinds(kinds, *selections),
+        kinds.wiki,
+        record_dir=kinds.records,
+    )
+
+
+def graph(kinds):
+    return copy.deepcopy(kinds.wiki._recovery_pages), {
+        qid: entity.get_json()
+        for qid, entity in kinds.wiki.wbi.item.store.items()
+    }
+
+
+def statements(kinds, target, key):
+    entity = kinds.wiki.wbi.item.get(kinds.bindings[target].qid)
+    return [
+        statement.get_json()
+        for statement in entity.claims.get(kinds.properties[key]) or ()
+    ]
+
+
+def snak_values(block, kinds, key):
+    return [
+        snak["datavalue"]["value"]
+        for snak in block["snaks"].get(kinds.properties[key], [])
+    ]
+
+
+def blocks(statement, kinds, key):
+    """The statement's reference blocks that hold a snak of `key`."""
+    return [
+        block
+        for block in statement["references"]
+        if snak_values(block, kinds, key)
+    ]
+
+
+def stated_in(statement, kinds):
+    return {
+        value["id"]
+        for block in statement["references"]
+        for value in snak_values(block, kinds, "stated_in")
+    }
+
+
+def test_a_mentions_kind_and_type_hint_are_proposed_at_its_occurrence(
+    kinds,
+):
+    person = selected(kinds, "interview", "leopold")
+    hat = selected(kinds, "interview", "blue-hat")
+    hint = selected(kinds, "interview", "blue-hat", "type_hint")
+    prepared = prepare_kinds(kinds, person, hat, hint)
+    claims = {claim.selection: claim for claim in prepared.claims}
+    line, shop, _ = INTERVIEW.splitlines()
+    leopold = claims[person]
+    assert leopold.claim.property == "instance_of"
+    assert leopold.claim.value.value.key == "human"
+    assert leopold.claim.note.model_dump() == NOTE
+    assert leopold.claim.source.transcription_excerpt.text == line
+    (role,) = leopold.roles
+    assert role.role == "subject"
+    assert role.binding.binding.qid == kinds.bindings["leopold"].qid
+    assert claims[hat].claim.value.value.key == "unclassified_entity"
+    assert claims[hint].claim.property == "type_hint"
+    assert claims[hint].claim.value.value == HAT_SHOP
+    assert claims[hint].claim.note is None
+    assert {
+        claims[s].claim.source.transcription_excerpt.text for s in (hat, hint)
+    } == {shop}
+    assert prepared.selections == (person, hat, hint)
+
+
+def test_an_identity_decision_approves_no_kind(kinds):
+    prepared = prepare_kinds(
+        kinds,
+        selected(kinds, "interview", "leopold"),
+        selected(kinds, "interview", "blue-hat", "type_hint"),
+    )
+    assert all(claim.decision is None for claim in prepared.claims)
+    before = graph(kinds)
+    with pytest.raises(ReviewRefused):
+        apply_reviewed_claims(
+            kinds.store, prepared, kinds.wiki, record_dir=kinds.records
+        )
+    assert graph(kinds) == before
+
+
+def test_approved_kinds_and_a_type_hint_reach_the_assigned_items(kinds):
+    chosen = (
+        selected(kinds, "interview", "leopold"),
+        selected(kinds, "interview", "blue-hat"),
+        selected(kinds, "interview", "blue-hat", "type_hint"),
+    )
+    result = apply_kinds(kinds, *chosen)
+    assert len(result.receipts) == 3
+    line, shop, _ = INTERVIEW.splitlines()
+    interview = kinds.source_qids["interview"]
+
+    (kind,) = statements(kinds, "leopold", "instance_of")
+    assert kind["mainsnak"]["datavalue"]["value"]["id"] == kinds.items["human"]
+    (source,) = blocks(kind, kinds, "stated_in")
+    assert snak_values(source, kinds, "stated_in")[0]["id"] == interview
+    (excerpt,) = snak_values(source, kinds, "transcription_excerpt")
+    assert excerpt["text"] == line
+    assert not snak_values(source, kinds, "judgement_note")
+    # the record's judgement note goes in the process block
+    (process,) = blocks(kind, kinds, "inferred_from_extraction_run")
+    assert snak_values(process, kinds, "judgement_note") == [NOTE["text"]]
+
+    (firm_kind,) = statements(kinds, "firm", "instance_of")
+    assert (
+        firm_kind["mainsnak"]["datavalue"]["value"]["id"]
+        == kinds.items["unclassified_entity"]
+    )
+    (hint,) = statements(kinds, "firm", "type_hint")
+    assert hint["mainsnak"]["datavalue"]["value"] == HAT_SHOP
+    (source,) = blocks(hint, kinds, "stated_in")
+    (excerpt,) = snak_values(source, kinds, "transcription_excerpt")
+    assert excerpt["text"] == shop
+    (process,) = blocks(hint, kinds, "inferred_from_extraction_run")
+    assert not snak_values(process, kinds, "judgement_note")
+    # each process block cites the reviewed application, whose record
+    # names the interview's extraction as its producer
+    plan = kinds.registry.application_plan(result.plan_id)
+    assert len(plan.claims) == 3
+    application = kinds.registry.lookup(
+        {"kind": "reviewed-claim-application", "plan": result.plan_id}
+    )
+    for statement in (kind, firm_kind, hint):
+        (process,) = blocks(statement, kinds, "inferred_from_extraction_run")
+        (run,) = snak_values(process, kinds, "inferred_from_extraction_run")
+        assert run["id"] == application.qid
+    assert plan.record.kind == "reviewed-claim-application"
+    (producer,) = plan.producers
+    assert [stage.stage for stage in producer.stages] == ["extraction"]
+
+    # a repeat writes nothing
+    before = graph(kinds)
+    assert apply_kinds(kinds, *chosen) == result
+    assert graph(kinds) == before
+
+
+def test_a_kind_decided_again_after_preparation_is_not_applied(kinds):
+    chosen = (
+        selected(kinds, "interview", "leopold"),
+        selected(kinds, "interview", "peiltal"),
+    )
+    decisions = approve(kinds, prepare_kinds(kinds, *chosen))
+    prepared = prepare_kinds(kinds, *chosen)
+    first = prepared.claims[0]
+    record_claim_decisions(
+        kinds.store,
+        prepared,
+        [
+            ClaimDecisionInput(
+                proposal_id=first.proposal.id,
+                expected_digest=first.proposal.digest,
+                outcome="approve",
+                actor="second curator",
+                time=WHEN,
+                expected_decision_revision=decisions[0].revision,
+            )
+        ],
+    )
+    before = graph(kinds)
+    with pytest.raises(ReviewRefused):
+        apply_reviewed_claims(
+            kinds.store, prepared, kinds.wiki, record_dir=kinds.records
+        )
+    assert graph(kinds) == before
+
+
+def test_a_second_source_of_the_kind_adds_its_block_to_the_one_statement(
+    kinds,
+):
+    first = apply_kinds(kinds, selected(kinds, "interview", "leopold"))
+    second = apply_kinds(kinds, selected(kinds, "card", "leopold"))
+    (statement,) = statements(kinds, "leopold", "instance_of")
+    assert (
+        first.receipts[0].statement_guid
+        == second.receipts[0].statement_guid
+        == statement["id"]
+    )
+    assert statement["rank"] == "normal"
+    assert stated_in(statement, kinds) == {
+        kinds.source_qids["interview"],
+        kinds.source_qids["card"],
+    }
+    assert len(blocks(statement, kinds, "stated_in")) == 2
+    # the card's block gives the page its reading locates the mention on
+    (card,) = [
+        block
+        for block in blocks(statement, kinds, "stated_in")
+        if snak_values(block, kinds, "stated_in")[0]["id"]
+        == kinds.source_qids["card"]
+    ]
+    assert snak_values(card, kinds, "page_number") == ["1"]
+    assert snak_values(card, kinds, "printed_page_number") == ["12"]
+    (excerpt,) = snak_values(card, kinds, "transcription_excerpt")
+    assert excerpt["text"] == CARD.splitlines()[1]
+
+
+def test_a_different_kind_coexists_and_a_curators_kind_keeps_its_rank(
+    kinds,
+):
+    firm = kinds.wiki.wbi.item.get(kinds.bindings["firm"].qid)
+    curated = Item(
+        prop_nr=kinds.properties["instance_of"],
+        value=kinds.items["organization"],
+    )
+    curated.rank = WikibaseRank.PREFERRED
+    firm.claims.add(curated)
+    write_existing(firm, summary="fixture curator's kind")
+    (before,) = statements(kinds, "firm", "instance_of")
+    apply_kinds(
+        kinds,
+        selected(kinds, "interview", "blue-hat"),
+        selected(kinds, "directory", "firm"),
+    )
+    found = {
+        statement["mainsnak"]["datavalue"]["value"]["id"]: statement
+        for statement in statements(kinds, "firm", "instance_of")
+    }
+    organization = found.pop(kinds.items["organization"])
+    assert organization["id"] == before["id"]
+    assert organization["rank"] == "preferred"
+    assert stated_in(organization, kinds) == {kinds.source_qids["directory"]}
+    (unclassified,) = found.values()
+    assert (
+        unclassified["mainsnak"]["datavalue"]["value"]["id"]
+        == kinds.items["unclassified_entity"]
+    )
+    assert unclassified["rank"] == "normal"
+    assert stated_in(unclassified, kinds) == {kinds.source_qids["interview"]}
+
+
+@pytest.mark.parametrize("curated", [HAT_SHOP, "Hat shop"])
+def test_a_type_hint_is_matched_in_the_form_it_is_sent(kinds, curated):
+    """The Blue Hat's hint, given with a tab and extra spaces, is sent as
+    HAT_SHOP: it joins a curator's statement that differs from it only in
+    spacing, and stands apart from one that differs in case."""
+    firm = kinds.wiki.wbi.item.get(kinds.bindings["firm"].qid)
+    firm.claims.add(
+        String(prop_nr=kinds.properties["type_hint"], value=curated)
+    )
+    write_existing(firm, summary="fixture curator's type hint")
+    (before,) = statements(kinds, "firm", "type_hint")
+    apply_kinds(kinds, selected(kinds, "interview", "blue-hat", "type_hint"))
+    found = {
+        statement["mainsnak"]["datavalue"]["value"]: statement
+        for statement in statements(kinds, "firm", "type_hint")
+    }
+    hint = found.pop(HAT_SHOP)
+    assert stated_in(hint, kinds) == {kinds.source_qids["interview"]}
+    if curated == HAT_SHOP:
+        assert hint["id"] == before["id"]
+        assert not found
+    else:
+        assert list(found.values()) == [before]
+
+
+def kind_refusals(prepared):
+    return {
+        (r.artifact_sha1, r.local_id, r.part): (r.code, r.category)
+        for r in prepared.refusals
+    }
+
+
+def test_whole_source_preparation_proposes_kinds_and_lists_the_rest(kinds):
+    sha1 = kinds.sha1s["interview"]
+    plain = prepare_source_claims(
+        kinds.store, kinds.request, kinds.registry, sources=(sha1,)
+    )
+    assert plain.claims == () and plain.refusals == ()
+    prepared = prepare_source_claims(
+        kinds.store, kinds.request, kinds.registry, sources=(sha1,), kinds=True
+    )
+    assert [
+        (c.selection.local_id, c.selection.part) for c in prepared.claims
+    ] == [
+        ("leopold", "kind"),
+        ("peiltal", "kind"),
+        ("blue-hat", "kind"),
+        ("blue-hat", "type_hint"),
+    ]
+    assert prepared.selections == tuple(c.selection for c in prepared.claims)
+    # no type hint is no refusal
+    assert kind_refusals(prepared) == {
+        (sha1, "nana", "kind"): ("no_assignment", "assignments"),
+        (sha1, "gus", "kind"): ("mention_not_located", "roles"),
+    }
+    assert all(r.message for r in prepared.refusals)
+    stored = stored_claim_proposals(kinds)
+    assert stored == len(prepared.claims)
+    again = prepare_kinds(kinds, prepared.claims[2].selection)
+    assert again.claims[0].proposal == prepared.claims[2].proposal
+    for local_id, code in (
+        ("nana", "no_assignment"),
+        ("gus", "mention_not_located"),
+    ):
+        with pytest.raises(ClaimRefused) as refused:
+            prepare_kinds(kinds, selected(kinds, "interview", local_id))
+        assert refused.value.code == code
+    with pytest.raises(ReviewRefused) as absent:
+        prepare_kinds(kinds, selected(kinds, "interview", "gus", "type_hint"))
+    assert type(absent.value) is ReviewRefused
+    assert stored_claim_proposals(kinds) == stored
+
+
+@pytest.mark.parametrize(
+    "kinds", [(" ".join([HAT_SHOP] * 60), WikiWithoutPlaces)], indirect=True
+)
+def test_a_kind_the_vocabulary_lacks_and_an_unkept_hint_are_refused(kinds):
+    sha1 = kinds.sha1s["interview"]
+    prepared = prepare_source_claims(
+        kinds.store, kinds.request, kinds.registry, sources=(sha1,), kinds=True
+    )
+    refusals = kind_refusals(prepared)
+    assert refusals[sha1, "peiltal", "kind"] == (
+        "kind_not_in_vocabulary",
+        "admission",
+    )
+    assert refusals[sha1, "blue-hat", "type_hint"] == (
+        "type_hint_not_kept",
+        "admission",
+    )
+    # nothing stands in for the kind the vocabulary lacks
+    assert [
+        (c.selection.local_id, c.selection.part) for c in prepared.claims
+    ] == [("leopold", "kind"), ("blue-hat", "kind")]
+    for local_id, part, code in (
+        ("peiltal", "kind", "kind_not_in_vocabulary"),
+        ("blue-hat", "type_hint", "type_hint_not_kept"),
+    ):
+        with pytest.raises(ClaimRefused) as refused:
+            prepare_kinds(kinds, selected(kinds, "interview", local_id, part))
+        assert refused.value.code == code
+
+
+def test_a_source_without_a_reading_refuses_its_mentions_kinds(kinds):
+    card = kinds.sha1s["card"]
+    request = replace(
+        kinds.request,
+        sources=tuple(
+            replace(source, reading=None)
+            if source.artifact_sha1 == card
+            else source
+            for source in kinds.request.sources
+        ),
+    )
+    prepared = prepare_source_claims(
+        kinds.store, request, kinds.registry, sources=(card,), kinds=True
+    )
+    assert prepared.claims == ()
+    assert kind_refusals(prepared) == {
+        (card, "leopold", "kind"): ("no_reading", "support"),
+    }
+
+
+def test_kinds_beside_claims_leave_the_claims_proposals_as_they_were(
+    case, tmp_path
+):
+    request = three_claims(case)
+    sha1 = request.sources[0].artifact_sha1
+    plain = whole(case, request)
+    decisions = approve(case, plain)
+    both = whole(case, request, kinds=True)
+    claims = [
+        c for c in both.claims if isinstance(c.selection, ClaimSelection)
+    ]
+    assert [c.proposal for c in claims] == [c.proposal for c in plain.claims]
+    assert [c.decision for c in claims] == list(decisions)
+    assert [r for r in both.refusals if isinstance(r, ClaimRefusal)] == list(
+        plain.refusals
+    )
+    assert {
+        (r.local_id, r.code)
+        for r in both.refusals
+        if not isinstance(r, ClaimRefusal)
+    } == {("agnes", "no_assignment")}
+    # a claim and a kind in one explicit call, applied together
+    kind = KindSelection(artifact_sha1=sha1, local_id="leopold", part="kind")
+    mixed = prepare(case, request, (case.selection, kind))
+    assert mixed.claims[0].proposal == plain.claims[0].proposal
+    assert mixed.claims[0].decision == decisions[0]
+    approve(case, mixed)
+    result = apply_reviewed_claims(
+        case.store,
+        prepare(case, request, (case.selection, kind)),
+        case.wiki,
+        record_dir=tmp_path / "records",
+    )
+    assert len(result.receipts) == 2
+    assert {receipt.qid for receipt in result.receipts} == {
+        case.bindings["leopold"].qid
+    }

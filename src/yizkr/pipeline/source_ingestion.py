@@ -37,6 +37,7 @@ from yizkr.pipeline.assignment_writes import (
 )
 from yizkr.pipeline.claim_review import (
     ClaimSelection,
+    KindSelection,
     PreparedClaimReview,
     prepare_claim_review,
 )
@@ -636,7 +637,7 @@ class SourceIngestion:
             )
 
     def _claims(
-        self, products: ReviewedProducts, indices
+        self, products: ReviewedProducts, indices, kinds=(), type_hints=()
     ) -> PreparedClaimReview:
         chosen = tuple(indices)
         notes = sheet_notes(
@@ -653,6 +654,15 @@ class SourceIngestion:
                 + ((notes[index],) if index in notes else ()),
             )
             for index in chosen
+        ) + tuple(
+            KindSelection(
+                artifact_sha1=products.artifact.sha1,
+                local_id=local_id,
+                part=part,
+                warnings=attention,
+            )
+            for part, local_ids in (("kind", kinds), ("type_hint", type_hints))
+            for local_id in local_ids
         )
         return prepare_claim_review(
             self.store,
@@ -661,27 +671,58 @@ class SourceIngestion:
             selections=selections,
         )
 
-    def prepare_claims(self, indices: Collection[int]) -> PreparedClaimReview:
-        """Expose located claims and critique warnings for separate consent."""
-        with self._workspace():
-            return self._claims(self._registered(), indices)
+    def prepare_claims(
+        self,
+        indices: Collection[int] = (),
+        *,
+        kinds: Collection[str] = (),
+        type_hints: Collection[str] = (),
+    ) -> PreparedClaimReview:
+        """Expose located claims and critique warnings for separate consent.
 
-    def apply_claims(self, indices: Collection[int]) -> ApplicationResult:
-        """Resume reviewed source supports through shared intents/receipts."""
+        `indices` selects claims of the batch; `kinds` and `type_hints`
+        select, by local id, the kind and the type hint of the source's
+        mentions (claim_review.KindSelection), each shown with the source's
+        extraction and critique attention."""
+        with self._workspace():
+            return self._claims(
+                self._registered(), indices, tuple(kinds), tuple(type_hints)
+            )
+
+    def apply_claims(
+        self,
+        indices: Collection[int] = (),
+        *,
+        kinds: Collection[str] = (),
+        type_hints: Collection[str] = (),
+    ) -> ApplicationResult:
+        """Resume reviewed source supports through shared intents/receipts.
+
+        The scope is selected as `prepare_claims` selects it. A scope of
+        claims alone is identified, for the server guard, by the products'
+        digest and the claim indices, and a scope with kinds or type hints
+        by their local ids as well."""
         with self._workspace():
             products = self._registered()
             selected = tuple(indices)
-            if not selected or len(set(selected)) != len(selected):
+            kinds, type_hints = tuple(kinds), tuple(type_hints)
+            if (
+                not (selected or kinds or type_hints)
+                or len(set(selected)) != len(selected)
+                or len(set(kinds)) != len(kinds)
+                or len(set(type_hints)) != len(type_hints)
+            ):
                 raise ReviewRefused("choose a nonempty unique claim scope")
+            scope = [products.digest, sorted(selected)]
+            if kinds or type_hints:
+                scope += [sorted(kinds), sorted(type_hints)]
             with protected_mutation(
                 self.client,
                 state_path=self.directory / "mutation.capability",
-                operation_id=self._operation(
-                    "claims", [products.digest, sorted(selected)]
-                ),
+                operation_id=self._operation("claims", scope),
             ) as guard:
                 products = self._registered()
-                prepared = self._claims(products, selected)
+                prepared = self._claims(products, selected, kinds, type_hints)
                 result = apply_reviewed_claims(
                     self.store,
                     prepared,
