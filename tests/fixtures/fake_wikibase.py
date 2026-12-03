@@ -19,8 +19,8 @@ unnoticed:
   stale base revision (a real instance can merge some stale edits; a single
   writer never sends one);
 * pages: create-only reservations, page text, page listings by prefix,
-  revision lookups, the newest revision and log entry, and no deletions or
-  moves;
+  revision lookups, the newest revision and log entry, each page's log,
+  which holds its creation event alone, and no deletions or moves;
 * uploads and file listings by SHA-1;
 * the server mutation guard's inspect, begin, status and end, with every
   write refused without the active capability while an owner holds it;
@@ -146,7 +146,7 @@ def request_kind(params: Mapping[str, str]) -> str:
     client method that sends it reads or writes. A whole-instance entity
     enumeration starts with "entity-scan" (its first listing request);
     its further listing pages and entity batches have kinds of their own.
-    An immutable page read is two "page-read" requests."""
+    An immutable page read is one "page-read" request."""
     action = params.get("action")
     if action == "query":
         listing = params.get("list")
@@ -523,6 +523,7 @@ class FakeWikibase:
         self.revisions: dict[int, _Revision] = {}
         self.files: dict[str, str] = {}
         self.logs = 0
+        self.creation_logs: dict[str, int] = {}
         self._next = {"Q": 1, "P": 1}
         self._statements = 0
         self.guard = {
@@ -592,6 +593,7 @@ class FakeWikibase:
         self.revisions[revid] = revision
         if not history:
             self.logs += 1  # a page creation adds a creation log entry
+            self.creation_logs[title] = self.logs
         history.append(revid)
         return revision
 
@@ -674,8 +676,13 @@ class FakeWikibase:
                         else []
                     }
                 }
-            # no page is ever deleted or moved here
-            answer = {"query": {"logevents": []}}
+            # a page's log holds its creation event alone: no page is ever
+            # deleted or moved here
+            created = self.creation_logs.get(params["letitle"])
+            creation = {"logid": created, "type": "create", "action": "create"}
+            answer = {
+                "query": {"logevents": [] if created is None else [creation]}
+            }
             if params.get("prop") == "revisions":
                 answer["query"]["pages"] = [
                     self._page_json(params["titles"], True, version2)

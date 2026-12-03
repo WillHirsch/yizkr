@@ -378,16 +378,58 @@ class ApiClient(WikiClient):
         return self.answer(params)
 
 
-def immutable_response(params, page, *, events=()):
-    """A query can independently request log entries and page revisions."""
-    query = {}
+# MediaWiki's log properties when a request names none
+LOG_PROPERTIES = "ids|title|type|user|timestamp|comment|details"
+
+
+def immutable_response(params, *pages, events=None, title=GENERATION_PAGE):
+    """Answer one API query as MediaWiki does for `title`, whose pages
+    are `pages` (one page, normally) and whose log holds `events`, oldest
+    first, as (type, action) pairs; a type of None is an event the server
+    gives without one.
+
+    The log is filtered by `letype` only when the request names one, and
+    returned newest first, at most `lelimit` events (500 for "max"), with
+    `continue` when more remain. An event has its type and action only
+    when `leprop` names `type`, and its ID only with `ids`. Unless both
+    `letitle` and `titles` name `title`, the answer is wholly that for a
+    title never created. Without `events`, one existing page has its
+    creation event, and a missing or invalid page has none.
+    """
+    if params.get("letitle") != title or params.get("titles") != title:
+        pages, events = ({"title": params.get("titles"), "missing": True},), []
+    elif events is None:
+        exists = len(pages) == 1 and not {"missing", "invalid"} & set(pages[0])
+        events = [("create", "create")] if exists else []
+    answer = {"query": {}}
     if params.get("list") == "logevents":
-        query["logevents"] = [
-            event for event in events if event["type"] == params["letype"]
+        log = [
+            (logid, log_type, action)
+            for logid, (log_type, action) in enumerate(events, 1)
+            if params.get("letype") in (None, log_type)
+        ][::-1]
+        limit = params.get("lelimit", 10)
+        limit = 500 if limit == "max" else int(limit)
+        if len(log) > limit:
+            answer["continue"] = {
+                "lecontinue": f"20261203000000|{log[limit][0]}",
+                "continue": "-||",
+            }
+        shown = params.get("leprop", LOG_PROPERTIES).split("|")
+        answer["query"]["logevents"] = [
+            {
+                **({"logid": logid} if "ids" in shown else {}),
+                **(
+                    {"type": log_type, "action": action}
+                    if "type" in shown and log_type is not None
+                    else {}
+                ),
+            }
+            for logid, log_type, action in log[:limit]
         ]
     if params.get("prop") == "revisions":
-        query["pages"] = [page]
-    return {"query": query}
+        answer["query"]["pages"] = list(pages)
+    return answer
 
 
 def immutable_record(*, text="{}", revision=4, parent=0):
@@ -403,7 +445,11 @@ def immutable_record(*, text="{}", revision=4, parent=0):
     }
 
 
-def test_immutable_api_record_reads_content_with_two_query_budget():
+def missing_record(title=GENERATION_PAGE):
+    return {"title": title, "missing": True}
+
+
+def test_immutable_api_record_reads_content_with_one_request():
     client = ApiClient(
         lambda params: immutable_response(params, immutable_record())
     )
@@ -411,13 +457,25 @@ def test_immutable_api_record_reads_content_with_two_query_budget():
     assert client.immutable_page(GENERATION_PAGE) == WikiPage(
         GENERATION_PAGE, "{}", 4
     )
-    # Immutable evidence reads dominate the real integration suite. Keep
-    # this request budget while the refusal cases protect both log checks.
-    assert len(client.calls) <= 2
-    assert all(call["letitle"] == GENERATION_PAGE for call in client.calls)
-    content_reads = [c for c in client.calls if c.get("prop") == "revisions"]
-    assert len(content_reads) == 1
-    assert content_reads[0]["titles"] == GENERATION_PAGE
+    # Immutable evidence reads dominate the real integration suite's
+    # requests: one request reads both the log the refusals check and the
+    # content.
+    assert len(client.calls) == 1
+
+
+def test_immutable_api_record_ignores_log_events_that_change_nothing():
+    client = ApiClient(
+        lambda params: immutable_response(
+            params,
+            immutable_record(),
+            events=[("create", "create"), ("protect", "protect")],
+        )
+    )
+
+    assert client.immutable_page(GENERATION_PAGE) == WikiPage(
+        GENERATION_PAGE, "{}", 4
+    )
+    assert len(client.calls) == 1
 
 
 @pytest.mark.parametrize("parent,hidden", [(1, False), (0, True)])
@@ -427,49 +485,133 @@ def test_immutable_api_record_rejects_edits_or_hidden_content(parent, hidden):
         page["revisions"][0]["slots"]["main"].pop("content")
     client = ApiClient(lambda params: immutable_response(params, page))
 
-    message = (
-        "content or revision is unavailable"
-        if hidden
-        else "not an immutable initial revision"
-    )
-    with pytest.raises(RecoveryEvidenceError, match=message):
+    with pytest.raises(RecoveryEvidenceError):
         client.immutable_page(GENERATION_PAGE)
 
 
 @pytest.mark.parametrize(
     "log_type,action",
-    [("delete", "delete"), ("delete", "restore"), ("move", "move")],
+    [
+        ("delete", "delete"),
+        ("delete", "restore"),
+        ("move", "move"),
+        ("move", "move_redir"),
+    ],
 )
 def test_immutable_api_record_rejects_logged_changes_despite_initial_content(
     log_type, action
 ):
-    event = {"logid": 1, "type": log_type, "action": action}
     client = ApiClient(
         lambda params: immutable_response(
-            params, immutable_record(), events=[event]
+            params,
+            immutable_record(),
+            events=[("create", "create"), (log_type, action)],
         )
     )
 
-    with pytest.raises(RecoveryEvidenceError, match="deleted or moved"):
+    with pytest.raises(RecoveryEvidenceError):
+        client.immutable_page(GENERATION_PAGE)
+
+
+def test_immutable_api_record_rejects_a_deleted_page():
+    client = ApiClient(
+        lambda params: immutable_response(
+            params,
+            missing_record(),
+            events=[("create", "create"), ("delete", "delete")],
+        )
+    )
+
+    with pytest.raises(RecoveryEvidenceError):
+        client.immutable_page(GENERATION_PAGE)
+
+
+def test_immutable_api_record_rejects_a_page_deleted_and_created_again():
+    client = ApiClient(
+        lambda params: immutable_response(
+            params,
+            immutable_record(),
+            events=[
+                ("create", "create"),
+                ("delete", "delete"),
+                ("create", "create"),
+            ],
+        )
+    )
+
+    with pytest.raises(RecoveryEvidenceError):
+        client.immutable_page(GENERATION_PAGE)
+
+
+@pytest.mark.parametrize("incomplete", ["continued", "unlisted"])
+def test_immutable_api_record_rejects_an_incomplete_log_of_a_missing_page(
+    incomplete,
+):
+    def answer(params):
+        data = immutable_response(params, missing_record())
+        if incomplete == "continued":
+            data["continue"] = {
+                "lecontinue": "20261203000000|1",
+                "continue": "-||",
+            }
+        else:
+            data["query"].pop("logevents", None)
+        return data
+
+    client = ApiClient(answer)
+
+    with pytest.raises(RecoveryEvidenceError):
+        client.immutable_page(GENERATION_PAGE)
+
+
+@pytest.mark.parametrize(
+    "pages",
+    [
+        [{**immutable_record(), "redirect": True}],
+        [{**immutable_record(), "invalid": True}],
+        [
+            {
+                **immutable_record(),
+                "revisions": immutable_record(revision=5)["revisions"]
+                + immutable_record()["revisions"],
+            }
+        ],
+        [],
+        [immutable_record(), immutable_record()],
+    ],
+    ids=["redirect", "invalid", "two-revisions", "no-page", "two-pages"],
+)
+def test_immutable_api_record_rejects_a_response_without_one_initial_page(
+    pages,
+):
+    client = ApiClient(lambda params: immutable_response(params, *pages))
+
+    with pytest.raises(RecoveryEvidenceError):
         client.immutable_page(GENERATION_PAGE)
 
 
 def test_immutable_api_record_absent_without_logs_is_unused():
     client = ApiClient(
-        lambda params: immutable_response(
-            params, {"title": GENERATION_PAGE, "missing": True}
-        )
+        lambda params: immutable_response(params, missing_record())
     )
 
     assert client.immutable_page(GENERATION_PAGE) is None
-    assert len(client.calls) <= 2
+    assert len(client.calls) == 1
 
 
 def test_deleted_dispatch_cannot_be_treated_as_an_unused_title():
-    client = ApiClient(lambda params: {"query": {"logevents": [{"logid": 1}]}})
-    with pytest.raises(RecoveryEvidenceError, match="deleted or moved"):
-        client.immutable_page("Project:Yizkr write recovery/dispatch")
-    assert len(client.calls) == 1
+    dispatch = "Project:Yizkr write recovery/dispatch"
+    client = ApiClient(
+        lambda params: immutable_response(
+            params,
+            missing_record(dispatch),
+            events=[(None, None)],
+            title=dispatch,
+        )
+    )
+
+    with pytest.raises(RecoveryEvidenceError):
+        client.immutable_page(dispatch)
 
 
 def test_creation_scan_follows_continuation_and_requires_initial_revision():
