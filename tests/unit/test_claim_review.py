@@ -87,6 +87,7 @@ def case(tmp_path, request):
             "id": "rekau",
             "label": "Rekau",
             "kind": "place",
+            "type_hint": "town",
             "mention_lines": [1],
         },
     ]
@@ -1749,6 +1750,31 @@ def test_a_different_kind_coexists_and_a_curators_kind_keeps_its_rank(
     )
     assert unclassified["rank"] == "normal"
     assert stated_in(unclassified, kinds) == {kinds.source_qids["interview"]}
+
+
+@pytest.mark.parametrize("curated", [HAT_SHOP, "Hat shop"])
+def test_a_type_hint_is_matched_in_the_form_it_is_sent(kinds, curated):
+    """The Blue Hat's hint, given with a tab and extra spaces, is sent as
+    HAT_SHOP: it joins a curator's statement that differs from it only in
+    spacing, and stands apart from one that differs in case."""
+    firm = kinds.wiki.wbi.item.get(kinds.bindings["firm"].qid)
+    firm.claims.add(
+        String(prop_nr=kinds.properties["type_hint"], value=curated)
+    )
+    write_existing(firm, summary="fixture curator's type hint")
+    (before,) = statements(kinds, "firm", "type_hint")
+    apply_kinds(kinds, selected(kinds, "interview", "blue-hat", "type_hint"))
+    found = {
+        statement["mainsnak"]["datavalue"]["value"]: statement
+        for statement in statements(kinds, "firm", "type_hint")
+    }
+    hint = found.pop(HAT_SHOP)
+    assert stated_in(hint, kinds) == {kinds.source_qids["interview"]}
+    if curated == HAT_SHOP:
+        assert hint["id"] == before["id"]
+        assert not found
+    else:
+        assert list(found.values()) == [before]
 
 
 def kind_refusals(prepared):

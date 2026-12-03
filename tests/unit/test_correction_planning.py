@@ -126,18 +126,19 @@ def test_exact_roles_and_support_are_inspectable_without_changing_authority(
     assert inspect(case, request).digest == roundtrip.digest
 
 
-def test_an_applied_kind_is_inspectable_as_its_mentions_support(
-    case, tmp_path
+@pytest.mark.parametrize("part", ["kind", "type_hint"])
+def test_an_applied_kind_or_type_hint_is_inspectable_as_its_mentions_support(
+    case, tmp_path, part
 ):
     kind = KindSelection(
         artifact_sha1=case.selection.artifact_sha1,
-        local_id="leopold",
-        part="kind",
+        local_id="rekau",
+        part=part,
     )
     approve(case, prepare(case, selections=(kind,)))
     applied = apply(case, prepare(case, selections=(kind,)), tmp_path)
     (receipt,) = applied.receipts
-    request = request_for(case)
+    request = request_for(case, "rekau")
     result = inspect(case, request)
     assert not result.blockers
     (impact,) = result.impacts
@@ -145,9 +146,13 @@ def test_an_applied_kind_is_inspectable_as_its_mentions_support(
     assert impact.selected_roles == ("subject",)
     properties, items = case.wiki.vocabulary()
     statement = impact.before.statement
-    assert statement["mainsnak"]["property"] == properties["instance_of"]
     value = statement["mainsnak"]["datavalue"]["value"]
-    assert value["id"] == items["human"]
+    if part == "kind":
+        assert statement["mainsnak"]["property"] == properties["instance_of"]
+        assert value["id"] == items["place"]
+    else:
+        assert statement["mainsnak"]["property"] == properties["type_hint"]
+        assert value == "town"
     assert impact.proposed.qid == request.target.binding.qid
     assert impact.proposed.statement == statement
     (affected,) = result.statements
