@@ -584,14 +584,14 @@ class WikiClient:
         The request asks for the title's whole log, unfiltered, and its
         current revision together. MediaWiki logs a `create` event for
         every new page, so only an event of type `delete` (deletion,
-        restoration or revision deletion) or `move` refuses, whatever its
-        action, and other types are ignored. The refusal depends on each
-        event's type, so an event without one refuses, as does a log that
-        is absent or asks to continue: a page deleted and created again
-        lists `create`, `delete` and `create`, and only its whole log shows
-        the deletion. The log is checked before the missing-page return,
-        because a deleted page arrives as a `delete` event and a missing
-        page.
+        restoration, revision deletion and others) or `move` refuses,
+        whatever its action, and other types are ignored. The refusal
+        depends on each event's type, so an event without one refuses, as
+        does a log that is absent or asks to continue: a page deleted and
+        created again lists `create`, `delete` and `create`, and only its
+        whole log shows the deletion. The log is checked before the
+        missing-page return, because a deleted page arrives as a `delete`
+        event and a missing page.
         """
         data = self.api_get(
             {
