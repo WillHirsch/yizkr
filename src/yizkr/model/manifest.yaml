@@ -406,6 +406,17 @@ properties:
     datatype: wikibase-item
     accepts: [human, unclassified_entity]
 
+  owner_of:
+    label: owner of
+    description: >-
+      organization the person owns or owned, co-ownership included, as
+      asserted by a source, with the time the source gives (start_time,
+      end_time or point_in_time) and none where it gives none; distinct
+      from employer and occupation
+    datatype: wikibase-item
+    accepts: [organization, unclassified_entity]
+    wikidata: P1830
+
   # --- events ---
 
   participant:

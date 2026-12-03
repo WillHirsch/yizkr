@@ -135,6 +135,7 @@ PERSON_CLASS = "human"
 # occupation, an employer, a school, a citizenship and a residence. An official
 # name, which a place or an organization can have too, and the ties an
 # organization shares (a religion, a membership) are not evidence.
+# An organization the person owns is evidence, as their employer is.
 PERSON_SUBJECT_PROPERTIES = (
     "date_of_birth",
     "date_of_death",
@@ -158,6 +159,7 @@ PERSON_SUBJECT_PROPERTIES = (
     "number_of_children",
     "occupation",
     "employer",
+    "owner_of",
     "educated_at",
     "country_of_citizenship",
     "residence",
