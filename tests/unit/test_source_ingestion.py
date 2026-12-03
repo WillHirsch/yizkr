@@ -373,6 +373,54 @@ def test_critique_is_visible_in_claim_consent_and_identity_is_insufficient(
     assert snapshot(case) == before
 
 
+def test_a_mentions_kind_is_reviewed_and_applied_as_a_claim(lifecycle):
+    case = lifecycle
+    register(case)
+    assign(case)
+    prepared = case.workflow.prepare_claims(kinds=(case.mention,))
+    (kind,) = prepared.claims
+    assert (kind.selection.local_id, kind.selection.part) == (
+        case.mention,
+        "kind",
+    )
+    assert kind.claim.property == "instance_of"
+    assert kind.decision is None
+    assert set(case.products.extraction_attention) <= set(
+        kind.selection.warnings
+    )
+    before = snapshot(case)
+    with pytest.raises(ReviewRefused):
+        case.workflow.apply_claims(kinds=(case.mention,))
+    for scope in ({}, {"kinds": (case.mention, case.mention)}):
+        with pytest.raises(ReviewRefused):
+            case.workflow.apply_claims(**scope)
+    assert snapshot(case) == before
+    record_claim_decisions(
+        case.store,
+        prepared,
+        [
+            ClaimDecisionInput(
+                proposal_id=kind.proposal.id,
+                expected_digest=kind.proposal.digest,
+                outcome="approve",
+                actor="fictional claim curator",
+                time=WHEN,
+            )
+        ],
+    )
+    written = case.workflow.apply_claims(kinds=(case.mention,))
+    (receipt,) = written.receipts
+    assert receipt.qid == case.target.qid
+    properties, items = case.wiki.vocabulary()
+    (statement,) = case.wiki.wbi.item.get(case.target.qid).claims.get(
+        properties["instance_of"]
+    )
+    assert statement.mainsnak.datavalue["value"]["id"] == items["human"]
+    before = snapshot(case)
+    assert case.workflow.apply_claims(kinds=(case.mention,)) == written
+    assert snapshot(case) == before
+
+
 def test_resume_requires_original_review_correspondence(lifecycle, tmp_path):
     case = lifecycle
     register(case)

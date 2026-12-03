@@ -3,7 +3,9 @@
 The existing registry owns plans, per-support intents and receipts. The review
 store is pinned through the effects; immutable accepted assignments need no
 new mutable identity lock. Only a subject item's statements are changed, under
-its base revision. No entity is minted or given implicit aliases/kind claims.
+its base revision. No entity is minted or given implicit aliases. A mention's
+kind or type hint is written only as a claim of its own, prepared and
+approved as any other (claim_review.KindSelection).
 """
 
 from __future__ import annotations
@@ -191,10 +193,7 @@ def _reviewed_scope(prepared):
             raise ReviewRefused(
                 "depicts needs its explicit displayed association"
             )
-        result[(claim.selection.artifact_sha1, claim.selection.index)] = (
-            claim.proposal,
-            claim.decision,
-        )
+        result[claim.selection.key] = (claim.proposal, claim.decision)
     return result
 
 

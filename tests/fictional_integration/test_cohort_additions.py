@@ -31,7 +31,14 @@ from tests.fixtures.semantic_acceptance import (
     source_case,
     ursula_source,
 )
-from yizkr.claims import ArtifactRef, GivenName, PersonStructure, Surname
+from yizkr.claims import (
+    ArtifactRef,
+    EntityRecord,
+    GivenName,
+    PersonStructure,
+    Surname,
+)
+from yizkr.core import sparql
 from yizkr.core.cancellation import (
     Cancellation,
     RunCancelled,
@@ -56,6 +63,7 @@ from yizkr.pipeline.assignment_writes import apply_reviewed_claims
 from yizkr.pipeline.claim_review import (
     ClaimDecisionInput,
     ClaimSelection,
+    KindSelection,
     prepare_claim_review,
     record_claim_decisions,
 )
@@ -65,6 +73,7 @@ from yizkr.pipeline.cohort_additions import (
     prepare_cohort_additions,
 )
 from yizkr.pipeline.identity_review import ReviewRefused, ReviewStore
+from yizkr.pipeline.reconcile import fetch_roster
 from yizkr.pipeline.registrar import register_artifact
 from yizkr.pipeline.review_stages import (
     MentionKey,
@@ -75,6 +84,7 @@ from yizkr.pipeline.review_stages import (
 from yizkr.pipeline.run_provenance import read_record
 from yizkr.pipeline.source_ingestion import SourceIngestion
 from yizkr.pipeline.transcribe import TranscribedPage, Transcription
+from yizkr.queries.publish import load_templates, render_for_instance
 
 from .test_write_query import _synchronize
 
@@ -1164,4 +1174,229 @@ def test_saved_image_reading_reaches_reviewed_claim_application(
         _synchronize(client)
         frozen = watermark(client)
         assert workflow.apply_claims((0,)) == written
+        assert watermark(client) == frozen
+
+
+def _reviewed(store, request, registry, directory, *selections):
+    """Prepare the selected claims, approve each one and apply them."""
+    prepared = prepare_claim_review(
+        store, request, registry, selections=selections
+    )
+    assert all(claim.decision is None for claim in prepared.claims)
+    record_claim_decisions(
+        store,
+        prepared,
+        [
+            ClaimDecisionInput(
+                proposal_id=claim.proposal.id,
+                expected_digest=claim.proposal.digest,
+                outcome="approve",
+                actor="fictional kind curator",
+                time=WHEN,
+            )
+            for claim in prepared.claims
+        ],
+    )
+    return apply_reviewed_claims(
+        store,
+        prepare_claim_review(store, request, registry, selections=selections),
+        registry.client,
+        record_dir=directory / "records",
+    )
+
+
+def _origins(client, qid):
+    """The production identity-provenance query's rows for item ``qid``,
+    in an order of their own, since rows that tie on the query's ordering
+    may come in either order."""
+    properties, items = client.vocabulary()
+    query = render_for_instance(
+        load_templates()["identity-provenance"],
+        properties,
+        items,
+        client.config.concept_uri,
+    )
+    entity = client.config.concept_uri + "/entity/" + qid
+    return sorted(
+        (
+            row
+            for row in sparql.select(client.config.sparql_url, query)
+            if row["entity"]["value"] == entity
+        ),
+        key=lambda row: json.dumps(row, sort_keys=True),
+    )
+
+
+def test_reviewed_kinds_reach_a_created_entity_and_its_later_source(
+    fictional_client, tmp_path
+):
+    """A mention's kind and type hint reach the graph only as claims
+    approved on their own. A reviewed creation's item, kindless, gets its
+    mention's kind, sourced: the roster then reads it, its identity
+    origin stays as the identity-provenance query read it, and cohort
+    review of a later source offers it as a graph candidate. The later
+    source's mention of the same person, once assigned to it, adds its
+    support to the same statement; an unclassified entity that source
+    names gets its kind and type hint; and a repeat writes nothing."""
+    client = WikiClient(fictional_client.config)
+    registry = CreationRegistry(client)
+    properties, items = client.vocabulary()
+    first = _source(client, tmp_path, "birth-extract-1938", "kind-first")
+    second = _source(
+        client, tmp_path, "naturalisation-1952", "kind-second", name="Gustav"
+    )
+    second.batch.entities.append(
+        EntityRecord(
+            id="flund",
+            label="RMS Flund",
+            kind="unclassified_entity",
+            type_hint="ship",
+            mention_lines=[1],
+        )
+    )
+    with ReviewStore(tmp_path / "kinds-review.sqlite") as store:
+        creation = _request(first, "new_entity")
+        _synchronize(client)
+        proposed = prepare_cohort_additions(store, creation, registry)
+        _approve(store, proposed)
+        created = _apply(store, creation, registry, tmp_path, "kind-created")
+        mention = proposed.review.mentions[first.artifact_sha1, "gustav"].id
+        person = registry.binding(
+            created.acceptance.snapshot.assignments[mention].entity_id
+        ).binding
+        assert not client.fetch_claims([person.qid])[person.qid].get(
+            properties["instance_of"]
+        )
+        _synchronize(client)
+        origins = _origins(client, person.qid)
+        assert origins
+        roster = fetch_roster(client, client.config)
+        assert person.qid not in {entity.qid for entity in roster}
+
+        kind = KindSelection(
+            artifact_sha1=first.artifact_sha1, local_id="gustav", part="kind"
+        )
+        typed = _reviewed(store, created.request, registry, tmp_path, kind)
+        (receipt,) = typed.receipts
+        assert receipt.qid == person.qid
+        _synchronize(client)
+        (entry,) = [
+            entity
+            for entity in fetch_roster(client, client.config)
+            if entity.qid == person.qid
+        ]
+        assert entry.kind == "human"
+        assert _origins(client, person.qid) == origins
+
+        joining = ReviewRequest(
+            sources=(second,),
+            current_targets=(person,),
+            proposals=(
+                ReviewProposal(
+                    operation="assign",
+                    mentions=(
+                        MentionKey(
+                            artifact_sha1=second.artifact_sha1,
+                            local_id="gustav",
+                        ),
+                    ),
+                    target=person,
+                ),
+                ReviewProposal(
+                    operation="new_entity",
+                    mentions=(
+                        MentionKey(
+                            artifact_sha1=second.artifact_sha1,
+                            local_id="flund",
+                        ),
+                    ),
+                ),
+            ),
+        )
+        _synchronize(client)
+        offered = prepare_cohort_additions(store, joining, registry)
+        (candidate,) = [
+            candidate
+            for each in offered.candidates.mentions
+            for candidate in each.candidates
+            if candidate.qid == person.qid
+        ]
+        assert candidate.graph is not None
+        for proposal in offered.review.proposals:
+            store.decide(
+                proposal.id,
+                proposal.revision,
+                expected_digest=proposal.digest,
+                outcome="approve",
+                actor="fictional cohort curator",
+                time=WHEN,
+            )
+        joined = _apply(store, joining, registry, tmp_path, "kind-joined")
+        ship = offered.review.mentions[second.artifact_sha1, "flund"].id
+        flund = registry.binding(
+            joined.acceptance.snapshot.assignments[ship].entity_id
+        ).binding
+        selections = tuple(
+            KindSelection(
+                artifact_sha1=second.artifact_sha1,
+                local_id=local_id,
+                part=part,
+            )
+            for local_id, part in (
+                ("gustav", "kind"),
+                ("flund", "kind"),
+                ("flund", "type_hint"),
+            )
+        )
+        later = _reviewed(
+            store, joined.request, registry, tmp_path, *selections
+        )
+        supports = {r.statement_guid: r for r in later.receipts}
+        assert len(supports) == 3
+
+        (stated,) = client.fetch_claims([person.qid])[person.qid][
+            properties["instance_of"]
+        ]
+        assert stated["id"] == receipt.statement_guid
+        assert stated["rank"] == "normal"
+        added = supports[receipt.statement_guid]
+        assert added.primary_hash != receipt.primary_hash
+        cited = [
+            snak["datavalue"]["value"]["id"]
+            for reference in stated["references"]
+            if reference["hash"] in {receipt.primary_hash, added.primary_hash}
+            for snak in reference["snaks"][properties["stated_in"]]
+        ]
+        assert len(set(cited)) == 2 == len(cited)
+
+        claims = client.fetch_claims([flund.qid])[flund.qid]
+        (unclassified,) = claims[properties["instance_of"]]
+        value = unclassified["mainsnak"]["datavalue"]["value"]
+        assert value["id"] == items["unclassified_entity"]
+        (hint,) = claims[properties["type_hint"]]
+        assert hint["mainsnak"]["datavalue"]["value"] == "ship"
+        (support,) = [
+            reference["snaks"]
+            for reference in hint["references"]
+            if reference["hash"] == supports[hint["id"]].primary_hash
+        ]
+        (excerpt,) = support[properties["transcription_excerpt"]]
+        assert "RMS Flund" in excerpt["datavalue"]["value"]["text"]
+        assert unclassified["id"] in supports
+
+        _synchronize(client)
+        frozen = watermark(client)
+        for request, chosen, applied in (
+            (created.request, (kind,), typed),
+            (joined.request, selections, later),
+        ):
+            repeated = apply_reviewed_claims(
+                store,
+                prepare_claim_review(
+                    store, request, registry, selections=chosen
+                ),
+                client,
+                record_dir=tmp_path / "records",
+            )
+            assert repeated.receipts == applied.receipts
         assert watermark(client) == frozen

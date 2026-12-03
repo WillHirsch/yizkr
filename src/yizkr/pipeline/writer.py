@@ -216,7 +216,7 @@ Per batch, the writer:
    place where one source asserts the value (R2 records who asserts a
    fact, and where, not just the fact). The claim is compared as the
    writer sends it, with every text in it in Unicode NFC, the form the
-   instance keeps text in and gives it back in (`_stored_string`): its
+   instance keeps text in and gives it back in (`stored_string`): its
    string, external-id and monolingual text values and qualifiers, and
    its source block's page number, printed page number, region and
    excerpt, which also go on one line and cleaned up as the instance
@@ -390,7 +390,7 @@ before it are written:
   compares ignoring its spacing (step 5), so it goes with each run of
   whitespace in it made one space, and each character the instance
   cleans up made U+FFFD, as the instance would give it back
-  (`_hint_text`), and one still over the limit is left out in the same
+  (`hint_text`), and one still over the limit is left out in the same
   way, with a warning, wherever the writer would record it;
 * a reference's page number, printed page number and region only place
   the claim in its source, as its excerpt only helps a reader check it
@@ -491,9 +491,11 @@ from yizkr.pipeline.claim_naming import claim_id
 from yizkr.pipeline.claim_statements import (
     REFUSAL_REASONS,
     ClaimSerializer,
+    hint_text,
     local_refs,
     pre_plan_refusals,
     self_references,
+    sent_hint,
     sent_note,
     unnamed_entities,
     unsupported_dates,
@@ -514,11 +516,8 @@ from yizkr.pipeline.text_storage import (
     TEXT_LIMIT,
     unknown_characters,
 )
-from yizkr.pipeline.text_storage import WHITESPACE_RUN as _WHITESPACE_RUN
-from yizkr.pipeline.text_storage import cleaned_up as _cleaned_up
 from yizkr.pipeline.text_storage import cut_text as _cut
 from yizkr.pipeline.text_storage import listed as _listed
-from yizkr.pipeline.text_storage import stored_string as _stored_string
 from yizkr.pipeline.text_storage import term_text as _term_text
 from yizkr.pipeline.text_storage import unknown_fault as _unknown_fault
 
@@ -713,22 +712,6 @@ def normalized_type_hint(text: str) -> str:
     compatibility forms, letter case and runs of whitespace do not
     make two hints different."""
     return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
-
-
-def _hint_text(text: str) -> str:
-    """An entity's type hint as the writer sends it: in the form the
-    instance keeps text in (_stored_string), each run of whitespace in it
-    (WHITESPACE, a line break or a tab among them) made one space, none at
-    either end, and then cleaned up as the instance cleans up a string
-    value (_cleaned_up). A type hint is free text, which the writer
-    compares ignoring its spacing (normalized_type_hint), so its spacing
-    says nothing the writer keeps, and its words go as they are. The hint
-    the writer compares with an item's is the one it sends, so it is the
-    one the instance gives back, and a re-run finds the statement written
-    for it. Empty when the hint is whitespace alone."""
-    return _cleaned_up(
-        _WHITESPACE_RUN.sub(" ", _stored_string(text)).strip(" ")
-    )
 
 
 def source_descriptor(
@@ -1059,17 +1042,6 @@ def _terms(texts: list[str]) -> list[str]:
         )
         if term
     ]
-
-
-def _hint_sent(text: str) -> str:
-    """An entity's type hint as the writer records it (_hint_text), or ""
-    when it leaves the hint out: one over TEXT_LIMIT, or holding a
-    character Python's Unicode tables do not know (unknown_characters).
-    write_batch warns of each before its first write."""
-    hint = _hint_text(text)
-    if len(hint) > TEXT_LIMIT or unknown_characters(hint):
-        return ""
-    return hint
 
 
 def _run_terms(batch: ClaimBatch, identity_hash: str = "") -> tuple[str, str]:
@@ -1490,10 +1462,10 @@ class BatchWriter:
         # open-schema escape hatch (ADR-0013): record what an unclassified
         # entity actually is, so the gap is queryable, not lost. It goes
         # with its spacing made single spaces and cleaned up as the
-        # instance gives it back (_hint_text), and a hint the instance
+        # instance gives it back (hint_text), and a hint the instance
         # cannot hold, or may keep in another form, is left out, with the
-        # warning write_batch gave before its first write (_hint_sent)
-        type_hint = _hint_sent(record.type_hint or "") if record else ""
+        # warning write_batch gave before its first write (sent_hint)
+        type_hint = sent_hint(record.type_hint or "") if record else ""
         if type_hint and source_artifact_qid:
             from wikibaseintegrator.datatypes import String
 
@@ -2251,7 +2223,7 @@ class BatchWriter:
 
         The claim's text, in its value and qualifiers, is in NFC as
         `ClaimSerializer.statement` builds it, the form the instance gives a
-        statement's text back in (_stored_string), so text the batch
+        statement's text back in (stored_string), so text the batch
         gives in another form still equals the statement written for it.
         """
         if subject_qid.startswith("(new:"):
@@ -2643,8 +2615,8 @@ class BatchWriter:
                 # and so is a type hint the instance cannot hold, or may
                 # keep in another form; one it holds goes with its spacing
                 # made single spaces and cleaned up as the instance gives it
-                # back (_hint_sent)
-                hint = _hint_sent(type_hint or "")
+                # back (sent_hint)
+                hint = sent_hint(type_hint or "")
                 if hint:
                     self._record_type_statement(
                         qid,
@@ -2854,7 +2826,7 @@ class BatchWriter:
 
     def _type_hints_over_limit(self) -> list[str]:
         """A warning for each manifest record whose type hint the instance
-        cannot hold, as the writer sends it (_hint_text), which is left out
+        cannot hold, as the writer sends it (hint_text), which is left out
         wherever the writer would record it (the module docstring); none
         for a record of which nothing is sent (_unsent_records), as with a
         type hint that holds a character Python's Unicode tables do not
@@ -2866,7 +2838,7 @@ class BatchWriter:
             f"not recorded, as a cut would narrow what the source says"
             for record in self._entity_records.values()
             if record.id not in self._unsent
-            and len(hint := _hint_text(record.type_hint or "")) > TEXT_LIMIT
+            and len(hint := hint_text(record.type_hint or "")) > TEXT_LIMIT
         ]
 
     # -- main entry ----------------------------------------------------------

@@ -15,7 +15,7 @@ from yizkr.claims import ArtifactRef, LocalRef
 from yizkr.core.write_recovery import CreationRegistry
 from yizkr.pipeline.assignment_stages import accept_reviewed_assignments
 from yizkr.pipeline.assignment_writes import ApplicationInterrupted
-from yizkr.pipeline.claim_review import ClaimSelection
+from yizkr.pipeline.claim_review import ClaimSelection, KindSelection
 from yizkr.pipeline.correction_planning import (
     CorrectionPlan,
     CorrectionRequest,
@@ -124,6 +124,35 @@ def test_exact_roles_and_support_are_inspectable_without_changing_authority(
     roundtrip = CorrectionPlan.model_validate_json(result.model_dump_json())
     assert roundtrip == result
     assert inspect(case, request).digest == roundtrip.digest
+
+
+def test_an_applied_kind_is_inspectable_as_its_mentions_support(
+    case, tmp_path
+):
+    kind = KindSelection(
+        artifact_sha1=case.selection.artifact_sha1,
+        local_id="leopold",
+        part="kind",
+    )
+    approve(case, prepare(case, selections=(kind,)))
+    applied = apply(case, prepare(case, selections=(kind,)), tmp_path)
+    (receipt,) = applied.receipts
+    request = request_for(case)
+    result = inspect(case, request)
+    assert not result.blockers
+    (impact,) = result.impacts
+    assert impact.receipt == receipt
+    assert impact.selected_roles == ("subject",)
+    properties, items = case.wiki.vocabulary()
+    statement = impact.before.statement
+    assert statement["mainsnak"]["property"] == properties["instance_of"]
+    value = statement["mainsnak"]["datavalue"]["value"]
+    assert value["id"] == items["human"]
+    assert impact.proposed.qid == request.target.binding.qid
+    assert impact.proposed.statement == statement
+    (affected,) = result.statements
+    assert affected.guid == receipt.statement_guid
+    assert affected.affected_reference_hashes == (receipt.primary_hash,)
 
 
 def test_other_citations_process_context_and_curator_rank_remain_visible(

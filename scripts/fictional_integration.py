@@ -275,13 +275,18 @@ REQUIRED_CASES = (
         "test_stored_shapes",
         "test_a_repeated_write_through_a_fresh_client_sends_no_edit",
     ),
-    # A cohort-additions case, which like that module's other cases runs
-    # before any case on its stack that leaves untyped legacy items; its
-    # stack is its own.
+    # Cohort-additions cases, which like that module's other cases run
+    # before any case on their stack that leaves untyped legacy items; the
+    # stack is theirs alone.
     Case(
         "saved-image",
         "test_cohort_additions",
         "test_saved_image_reading_reaches_reviewed_claim_application",
+    ),
+    Case(
+        "saved-image",
+        "test_cohort_additions",
+        "test_reviewed_kinds_reach_a_created_entity_and_its_later_source",
     ),
     # It asserts over its whole stack, so it runs first in the `queries`
     # group, before any other case writes to that group's stack.
