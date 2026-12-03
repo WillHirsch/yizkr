@@ -208,27 +208,27 @@ Three sizes span fifty times in identities and in entities:
 | medium | 10 | 2 | half | 2 | 1,203 | 20 | 20 |
 | large | 50 | 2 | half | 2 | 10,203 | 100 | 100 |
 
-Every size starts from the bootstrapped model's 203 properties and items; medium and large add 1,000 and 10,000 people already in the graph, items that no register names and that hold no registry binding. The report is a new JSON file (an existing one is never overwritten). It gives every operation's kind and register, the graph's state before it (entities, bindings, authorizations, assignment commits, application plans, identity and claim proposals), its server requests by kind, the records it wrote by kind, its review-store calls and the proposal rows `list_proposals` returned, and its wall time; each phase's totals; and the mean cost of one identity (its share of its register's identity review, and its application), one claim (its share of its register's claim review and application) and one registration. The request categories are entity scans (whole-instance enumerations, `iter_entities` or `list_entity_ids`) and the listing and 50-entity batch requests they take, revision reads, immutable page reads (one request each), item reads, writes (page edits, item creations and edits, uploads), query-service queries by purpose, and other requests: the mutation guard, revision and log watermarks, retained-code checks, registry page listings and creation checks, vocabulary reads, page texts, file reads and logins. With `--trace` the report also counts every request by the chain of yizkr functions that sent it. With `--baseline` the command prints the ratio of each per-identity and per-claim category to the baseline's, for each size measured at the same scale, and gives no verdict. A missing or unreadable baseline, a file that is not a report of format 1 with sizes (the regression baseline below has none) or an existing `--output` ends the command with a message and exit 2 before anything is measured. Any failure once measuring has begun, such as a request the fake does not model, a refusal by the path or a report that cannot be written, stops it with a traceback and exit 1; `make` reports either as exit 2. On the development host the small size takes seconds, medium about three minutes and large about forty minutes, with at most about 700 MB of memory.
+Every size starts from the bootstrapped model's 203 properties and items; medium and large add 1,000 and 10,000 people already in the graph, items that no register names and that hold no registry binding. The report is a new JSON file (an existing one is never overwritten). It gives every operation's kind and register, the graph's state before it (entities, bindings, authorizations, assignment commits, application plans, identity and claim proposals), its server requests by kind, the records it wrote by kind, its review-store calls and the proposal rows `list_proposals` returned, and its wall time; each phase's totals; and the mean cost of one identity (its share of its register's identity review, and its application), one claim (its share of its register's claim review and application) and one registration. The request categories are entity scans (whole-instance enumerations, `iter_entities` or `list_entity_ids`) and the listing and 50-entity batch requests they take, revision reads, immutable page reads (one request each), item reads, writes (page edits, item creations and edits, uploads), query-service queries by purpose, and other requests: the mutation guard, revision and log watermarks, retained-code checks, registry page listings and creation checks, vocabulary reads, page texts, file reads and logins. With `--trace` the report also counts every request by the chain of yizkr functions that sent it. With `--baseline` the command prints the ratio of each per-identity and per-claim category to the baseline's, for each size measured at the same scale, and gives no verdict. A missing or unreadable baseline, a file that is not a report of format 1 with sizes (the regression baseline below has none) or an existing `--output` ends the command with a message and exit 2 before anything is measured. Any failure once measuring has begun, such as a request the fake does not model, a refusal by the path or a report that cannot be written, stops it with a traceback and exit 1; `make` reports either as exit 2. On the shared development host (Linux under WSL2, 14 CPUs), in two runs of 2026-12-03 with other work beside them, the small size took seconds, medium about one minute and large 43 and 48 minutes, with at most about 700 MB of memory.
 
 ### What one identity and one claim cost
 
-Measured on a shared development host. The request counts do not depend on the host; the seconds do, and with other work running they are indicative only.
+Measured on 2026-12-03 on the shared development host named above, with other work running beside it. The request counts do not depend on the host; the seconds do, and they are indicative only.
 
 Mean cost of one identity:
 
 | Size | Entities before | Server requests | Entity scans | Entity-scan requests | Immutable page reads | Item reads | Writes | Query-service queries | Review-store calls | Proposals read | Seconds |
 | --- | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
-| small | 203 | 1,239 | 11.0 | 68 | 481 | 7.0 | 11.0 | 14.0 | 85 | 19 | 1.27 |
-| medium | 1,203 | 4,570 | 9.5 | 210 | 1,856 | 14.4 | 11.3 | 10.5 | 108 | 36 | 5.60 |
-| large | 10,203 | 18,769 | 9.5 | 1,564 | 7,239 | 44.5 | 11.1 | 10.5 | 108 | 36 | 18.31 |
+| small | 203 | 758 | 11.0 | 68 | 481 | 7.0 | 11.0 | 14.0 | 85 | 19 | 0.80 |
+| medium | 1,203 | 2,714 | 9.5 | 210 | 1,856 | 14.4 | 11.3 | 10.5 | 108 | 36 | 2.47 |
+| large | 10,203 | 11,529 | 9.5 | 1,564 | 7,239 | 44.5 | 11.1 | 10.5 | 108 | 36 | 21.71 |
 
 Mean cost of one claim:
 
 | Size | Entities before | Server requests | Entity scans | Entity-scan requests | Immutable page reads | Item reads | Writes | Query-service queries | Review-store calls | Proposals read | Seconds |
 | --- | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
-| small | 203 | 1,248 | 13.0 | 104 | 494 | 8.0 | 10.0 | 0.0 | 66 | 17 | 0.86 |
-| medium | 1,203 | 2,800 | 8.0 | 241 | 1,117 | 7.5 | 7.0 | 0.0 | 52 | 17 | 2.31 |
-| large | 10,203 | 10,596 | 8.0 | 1,841 | 3,835 | 7.5 | 7.0 | 0.0 | 52 | 17 | 4.69 |
+| small | 203 | 754 | 13.0 | 104 | 494 | 8.0 | 10.0 | 0.0 | 66 | 17 | 0.65 |
+| medium | 1,203 | 1,683 | 8.0 | 241 | 1,117 | 7.5 | 7.0 | 0.0 | 52 | 17 | 0.80 |
+| large | 10,203 | 6,760 | 8.0 | 1,841 | 3,835 | 7.5 | 7.0 | 0.0 | 52 | 17 | 5.87 |
 
 The small size applies one claim per register and medium and large two, so a claim's share of each application's fixed scans halves from small to medium.
 
@@ -236,22 +236,22 @@ Each phase's requests per operation, as the mean over the size's operations, gro
 
 | Phase                | small | medium |  large |
 | -------------------- | ----: | -----: | -----: |
-| Registration         |   106 |    172 |    772 |
-| Identity review      |   146 |    666 |  3,133 |
-| Identity application | 1,092 |  4,237 | 17,202 |
-| Claim review         |   168 |    575 |  2,172 |
-| Claim application    | 1,080 |  5,026 | 19,020 |
+| Registration         |    75 |    141 |    741 |
+| Identity review      |   102 |    426 |  2,090 |
+| Identity application |   656 |  2,501 | 10,484 |
+| Claim review         |   102 |    352 |  1,431 |
+| Claim application    |   651 |  3,013 | 12,090 |
 
-Immutable registry page reads dominate. Their two requests each are 78 and 80 per cent of the small and medium sizes' requests and 75 per cent of the large size's, where entity scans and revision reads take 15 per cent. Most are the chain replays and the generation page rereads that come with every registry call. A mean also hides that an operation's cost grows with what came before it. Fitted over the medium size's operations (to within 2 per cent of each, apart from 7 for the first claim review), each operation costs a fixed number of requests, a number more for each earlier creation (in these cohorts each creation's binding, authorization and assignment commit come together; an assignment to an earlier register's entity adds a commit alone, which costs each later identity application about ten more immutable page reads), and about 22 more requests per 1,000 entities for each of its entity scans. Each operation also reads the same number of proposal rows, whatever other registers' proposals the review store holds:
+Immutable registry page reads dominate. At one request each, they are 63 and 67 per cent of the small and medium sizes' requests and 59 per cent of the large size's, where entity scans and revision reads take 23 per cent. Most are the chain replays and the generation page rereads that come with every registry call. A mean also hides that an operation's cost grows with what came before it. Fitted by least squares over the medium size's operations (to within 2 per cent of each, apart from the first two claim reviews, by 6 and 2.4 per cent), each operation costs a fixed number of requests, a number more for each earlier creation (in these cohorts each creation's binding, authorization and assignment commit come together; an assignment to an earlier register's entity adds a commit alone, which costs each later identity application about ten more immutable page reads), and about 22 more requests per 1,000 entities for each of its entity scans. Each operation also reads the same number of proposal rows, whatever other registers' proposals the review store holds:
 
 | Operation | Entity scans | Requests at 1,203 entities, no earlier creation | More per earlier creation | More per 1,000 entities | Proposal rows read |
 | --- | --: | --: | --: | --: | --: |
-| Registration | 3 | 172 | 0 | 66 | 0 |
-| Identity review, two mentions | 3 | 165 | 93 | 66 | 4 |
-| Identity application, new entity | 8 | 1,367 | 579 | 176 | 34 |
-| Identity application, assignment | 8 | 575 | 554 | 176 | 34 |
-| Claim review, two claims | 2 | 197 | 58 | 44 | 14 |
-| Claim application, two claims | 14 | 1,406 | 557 | 308 | 20 |
+| Registration | 3 | 141 | 0 | 66 | 0 |
+| Identity review, two mentions | 3 | 141 | 53 | 66 | 4 |
+| Identity application, new entity | 8 | 887 | 325 | 176 | 34 |
+| Identity application, assignment | 8 | 444 | 312 | 176 | 34 |
+| Claim review, two claims | 2 | 138 | 33 | 44 | 14 |
+| Claim application, two claims | 14 | 982 | 313 | 308 | 20 |
 
 The large size's operations, fitted the same way, give the same figures per earlier creation to within 4 per cent and the same proposal rows read, and fixed parts larger by about nine times the entity column's figure, for the 9,000 more entities they meet. A cohort's total therefore grows with the square of its creations, and every operation also grows with the entities it meets. The reads that grow:
 
