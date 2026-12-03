@@ -74,7 +74,7 @@ document page is left out, as the run makes no excerpt of it; an image
 whose reading the cache cannot answer, or answers with one the check
 fails, is read again and counted. A container whose transcription
 stands reads nothing again: its excerpts are those its directory holds, read
-from files as the driver reads them (ScratchDriver._known_excerpts), and
+from files as the driver reads them (ExcerptDiscovery.held), and
 each counts the stages whose views do not stand, as the driver rechecks
 them (its transcription against the check, its critique's entries): a
 transcription made again from its container's reading, with the content
@@ -136,6 +136,7 @@ from yizkr.pipeline.document_state import (
     route_transcription,
     set_aside_reason,
 )
+from yizkr.pipeline.reading_checks import document_route
 from yizkr.pipeline.rundir import (
     _CLIENT_FIXED,
     RunDir,
@@ -897,7 +898,7 @@ class Estimator(ScratchDriver):
     def _transcription_route(self, doc: DocumentRun, fresh: bool) -> str:
         """The route after execution would set aside an obsolete directory."""
         if not fresh:
-            return self._route(doc)
+            return document_route(doc)
         route = route_transcription(doc.source, None)
         return EXCERPT if doc.kind == EXCERPT and route == "vision" else route
 
@@ -973,7 +974,9 @@ class Estimator(ScratchDriver):
         method = self._transcription_route(doc, fresh)
         if not fresh:
             recheck = (
-                functools.partial(self._transcription_failure, doc)
+                functools.partial(
+                    self.reading_checks.transcription_failure, doc
+                )
                 if method in CHECKED_ROUTES or is_pdf_input(doc.source)
                 else None
             )
@@ -987,7 +990,7 @@ class Estimator(ScratchDriver):
             except PdfExclusionError as exc:
                 return _Made(fails=_why(exc))
             if view is not None:
-                located = self._locate_transcription(doc, view)
+                located = self.reading_checks.locate(doc, view)
                 changed = located.source_context != view.source_context
                 return _Made(reused=True, view=located, changed=changed)
         made = _Made(tally=self._tally)
@@ -999,7 +1002,7 @@ class Estimator(ScratchDriver):
         try:
             result = self._transcribe(doc, method)
             transcription = result.require_complete()
-            transcription = self._locate_transcription(doc, transcription)
+            transcription = self.reading_checks.locate(doc, transcription)
             # Keep actual cached image readings before temporary prepared
             # files are closed. Unknown model answers remain estimates.
             if result.products is not None:
@@ -1326,7 +1329,7 @@ class Estimator(ScratchDriver):
         """The excerpts the planned run may make, and their calls (the
         module docstring says how): each image once, however many containers
         place it, and none whose bytes a document of the corpus (`docs`) has,
-        as the driver takes them (ScratchDriver._excerpts_of). Each stage
+        as the driver takes them (ExcerptDiscovery.of). Each stage
         left to make starts the engine client of its role (_engine_for),
         as it would in the run, so that a client the run refuses stops the
         estimate here."""
@@ -1335,7 +1338,7 @@ class Estimator(ScratchDriver):
         # image SHA-1 -> the excerpt stages it counts
         images: dict[str, set[str]] = {}
         containers = 0
-        self._corpus_sha1s, self._excerpts = corpus, {}
+        self.excerpts.begin(corpus)
         for doc, stages in made.items():
             transcription = stages.get("transcription")
             if transcription is None:
@@ -1343,7 +1346,7 @@ class Estimator(ScratchDriver):
             if transcription.reused:
                 found = {
                     excerpt.sha1: self._stale_stages(excerpt, planned)
-                    for excerpt in self._excerpts_of(doc, corpus)
+                    for excerpt in self.excerpts.of(doc)
                 }
             else:
                 found = {
@@ -1387,7 +1390,7 @@ class Estimator(ScratchDriver):
         from yizkr.pipeline.transcribe import Transcription
 
         try:
-            return self._locate_transcription(
+            return self.reading_checks.locate(
                 doc,
                 Transcription.model_validate_json(
                     doc.transcription.read_text()
@@ -1415,7 +1418,9 @@ class Estimator(ScratchDriver):
             "transcription": (
                 excerpt.transcription,
                 Transcription.model_validate_json,
-                functools.partial(self._transcription_failure, excerpt)
+                functools.partial(
+                    self.reading_checks.transcription_failure, excerpt
+                )
                 if checked
                 else None,
             ),
@@ -1524,7 +1529,7 @@ def _finished(rundir: RunDir) -> dict[tuple[str, str], int]:
 def _may_be_excerpt(image: ImageReading) -> bool:
     """Whether the run may make an excerpt of an image a container's
     transcription read on its own, as the driver judges the reading it
-    keeps (ScratchDriver._excerpts_of): one whose record calls some page
+    keeps (ExcerptDiscovery.of): one whose record calls some page
     transcribed or illegible, not every page blank or not a document
     page. Every image has a reading here: the cache serves none the check
     fails, and a reading that stands in for the engine's passes it and

@@ -194,11 +194,15 @@ from yizkr.pipeline.document_state import (
     _unreadable_critique,
     _write_view,
     discover_documents,
-    route_transcription,
     set_aside_reason,
     validate_source_owners,
 )
 from yizkr.pipeline.preflight import Preflight
+from yizkr.pipeline.reading_checks import (
+    ExcerptDiscovery,
+    ReadingChecks,
+    document_route,
+)
 from yizkr.pipeline.run_resources import (
     BORROWED,
     RoleSettings,
@@ -242,7 +246,6 @@ from yizkr.pipeline.stage_planning import (
 from yizkr.pipeline.stages import (
     content_hash,
     read_jsonl,
-    sha1_file,
 )
 from yizkr.pipeline.workers import WorkerShutdownTimeout
 
@@ -872,6 +875,11 @@ class ScratchDriver:
         )
         self.state_dir = run_dir
         self.rundir = RunDir(run_dir)
+        # the checks of each document's saved readings against its current
+        # sources, and the excerpts the readings make, found anew in each
+        # invocation (_invocation)
+        self.reading_checks = ReadingChecks(self.containers, self.slide_vision)
+        self.excerpts = ExcerptDiscovery(self.reading_checks, run_dir)
         self.cache_dir = cache_dir
         self.refresh = tuple(sorted(set(refresh)))
         self.epochs = dict(epochs or {})
@@ -915,10 +923,6 @@ class ScratchDriver:
         # product is published. Later edits cannot relabel an old computation
         # as having used the newly changed resources or configuration.
         self._view_dependencies: dict[tuple[Path, str], ViewInspection] = {}
-        # image SHA-1 -> the excerpt found for it in this run
-        # (_excerpts_of): one document however many containers place it
-        self._excerpts: dict[str, ExcerptRun] = {}
-        self._unavailable_excerpts: set[str] = set()
         # Frozen from every admitted current container before reading begins.
         # Discovery of excerpt readings must not choose their context scope.
         self._interpretation_parents: dict[str, tuple[DocumentRun, ...]] = {}
@@ -988,10 +992,7 @@ class ScratchDriver:
         # (document, stage, role) of each view the stage in hand made
         # under a refresh, recorded once it is saved (_dispatch_one)
         self._refreshing: list[tuple[DocumentRun, str, str]] = []
-        # the SHA-1s of the corpus's documents, which no excerpt is taken
-        # for (_excerpts_of), and the excerpts dispatched in this
-        # invocation, by their SHA-1s
-        self._corpus_sha1s: frozenset[str] = frozenset()
+        # the excerpts dispatched in this invocation, by their SHA-1s
         self._queued: set[str] = set()
         # (id of a document, stage) -> where the pair stands in dispatch
         # order (_stages, _arrivals), and the next place for an excerpt
@@ -1429,14 +1430,14 @@ class ScratchDriver:
     def _arrivals(self, doc: DocumentRun) -> list[tuple[DocumentRun, str]]:
         """The (excerpt, stage) pairs that join dispatch once the
         document's transcription has ended: its excerpts that this
-        invocation has not dispatched yet (_excerpts_of), added to the run
-        plan. The first excerpt of the invocation is the excerpts'
+        invocation has not dispatched yet (ExcerptDiscovery.of), added to
+        the run plan. The first excerpt of the invocation is the excerpts'
         canary, recorded among the run's canaries, and goes through its
         stages next; the others take their stages rank by rank with the
         rest of the documents, after them in each rank."""
         new = [
             excerpt
-            for excerpt in self._excerpts_of(doc, self._corpus_sha1s)
+            for excerpt in self.excerpts.of(doc)
             if excerpt.sha1 not in self._queued
         ]
         if not new:
@@ -1459,16 +1460,6 @@ class ScratchDriver:
                 )
                 pairs.append((excerpt, stage))
         return pairs
-
-    def _known_excerpts(self, docs: Sequence[DocumentRun]) -> list[ExcerptRun]:
-        """The excerpts the documents' directories hold now, each once
-        (_excerpts_of): read from files alone, as the run's plan and the
-        barrier take them."""
-        found: dict[str, ExcerptRun] = {}
-        for doc in docs:
-            for excerpt in self._excerpts_of(doc, self._corpus_sha1s):
-                found.setdefault(excerpt.sha1, excerpt)
-        return list(found.values())
 
     def _dispatch(
         self, pending: list[tuple[DocumentRun, str]]
@@ -1730,16 +1721,15 @@ class ScratchDriver:
         # the excerpts the documents' directories hold already join the
         # plan; the others join it as their containers' transcriptions find
         # them
-        self._excerpts, self._queued = {}, set()
-        self._unavailable_excerpts = set()
-        self._corpus_sha1s = frozenset(doc.sha1 for doc in docs)
-        known = self._known_excerpts(taken)
+        self._queued = set()
+        self.excerpts.begin(doc.sha1 for doc in docs)
+        known = self.excerpts.held(taken)
 
         self.rundir = RunDir(self.state_dir)
         fields = self._fields([*docs, *known], canaries)
         past = self._past_barrier_only(fields, [*taken, *known])
         if past:
-            unavailable = self._unavailable_excerpts - {
+            unavailable = self.excerpts.unavailable() - {
                 excerpt.sha1 for excerpt in known
             }
             if unavailable:
@@ -1816,10 +1806,10 @@ class ScratchDriver:
                     self._save(doc)
             if stop is None and self._past_the_barrier():
                 stop, failed = self._corpus(
-                    [*taken, *self._known_excerpts(taken)]
+                    [*taken, *self.excerpts.held(taken)]
                 )
         except RunCancelled as exc:
-            found = [*found, *self._excerpts.values()]
+            found = [*found, *self.excerpts.found().values()]
             reason = self._cancellation_reason(exc)
             self._end_invocation(found, "stopped", reason=reason)
             self._complete(False)
@@ -1827,7 +1817,7 @@ class ScratchDriver:
             return EXIT_STOPPED
         except KeyboardInterrupt as exc:
             self.cancellation.cancel(exception=exc)
-            found = [*found, *self._excerpts.values()]
+            found = [*found, *self.excerpts.found().values()]
             self._end_invocation(found, "interrupted")
             self._report("interrupted", None)
             raise
@@ -1839,7 +1829,7 @@ class ScratchDriver:
             else:
                 outcome = "failed"
             # only the exception's name: its message may quote a document
-            found = [*found, *self._excerpts.values()]
+            found = [*found, *self.excerpts.found().values()]
             self._end_invocation(found, outcome, reason=type(exc).__name__)
             self._report(outcome, type(exc).__name__)
             if (
@@ -1851,7 +1841,7 @@ class ScratchDriver:
             raise
         finally:
             self._close_engines()
-        found = [*found, *self._excerpts.values()]
+        found = [*found, *self.excerpts.found().values()]
         if failed is not None:
             outcome, reason = "failed", failed
         elif stop is not None:
@@ -2099,7 +2089,7 @@ class ScratchDriver:
             if (
                 source.readable
                 and source.reading_path is not None
-                and self._image_failure(parent, owner) is None
+                and self.reading_checks.image_failure(parent, owner) is None
             ):
                 # Unreadable products remain explicit gaps in the builder.
                 with contextlib.suppress(OSError, ValueError):
@@ -2315,7 +2305,7 @@ class ScratchDriver:
         descriptor = stage_planning.STAGES[stage]
         configuration = {}
         if descriptor.process != "deterministic":
-            route = route or self._route(doc)
+            route = route or document_route(doc)
             if stage == "transcription":
                 from yizkr.pipeline.media_stages import (
                     excerpt_dependencies,
@@ -2340,7 +2330,7 @@ class ScratchDriver:
                 if slide_vision is not None:
                     configuration["slide_vision"] = slide_vision
                 if route == EXCERPT:
-                    candidates = self._excerpt_candidates(doc)
+                    candidates = self.reading_checks.excerpt_candidates(doc)
                     if not candidates:
                         raise OSError(
                             "no current verified container image reading"
@@ -2590,7 +2580,7 @@ class ScratchDriver:
         route whose transcriber checks its output (CHECKED_ROUTES) is
         checked again when it is reused: the check may have become
         stricter since the view was made, and one it now fails is made
-        again (`_transcription_failure`)."""
+        again (ReadingChecks.transcription_failure)."""
         from yizkr.pipeline.transcribe import Transcription
 
         memo = (doc.sha1, doc.transcription.name)
@@ -2604,7 +2594,7 @@ class ScratchDriver:
 
         if doc.transcription.is_file():
             publish_pdf_inventory(doc, self.containers)
-        checked = self._route(doc) in CHECKED_ROUTES or is_pdf_input(
+        checked = document_route(doc) in CHECKED_ROUTES or is_pdf_input(
             doc.source
         )
         transcription = self._reused_view(
@@ -2612,7 +2602,9 @@ class ScratchDriver:
             doc.transcription,
             Transcription.model_validate_json,
             recheck=(
-                functools.partial(self._transcription_failure, doc)
+                functools.partial(
+                    self.reading_checks.transcription_failure, doc
+                )
                 if checked
                 else None
             ),
@@ -2630,7 +2622,7 @@ class ScratchDriver:
             from yizkr.pipeline import anomalies
 
             anomalies.stored(self.rundir, doc, "transcription", transcription)
-        located = self._locate_transcription(doc, transcription)
+        located = self.reading_checks.locate(doc, transcription)
         if located.source_context != transcription.source_context:
             transcription = located
             _write_view(
@@ -2655,241 +2647,6 @@ class ScratchDriver:
         self._views[memo] = transcription
         return transcription
 
-    def _locate_transcription(self, doc: DocumentRun, transcription):
-        """Attach source correspondence verified from current preparation."""
-        from yizkr.pipeline.container_sources import source_context
-
-        if isinstance(doc, ExcerptRun):
-            return self._locate_excerpt(doc, transcription)
-        sources = self.containers.container_sources(doc)
-        if sources is None:
-            return transcription
-        return transcription.model_copy(
-            update={"source_context": source_context(transcription, sources)}
-        )
-
-    def _excerpt_candidates(self, doc: ExcerptRun):
-        """Verified readings in the existing deterministic placement order."""
-        return [
-            check.reading
-            for container in doc.containers
-            if (check := self._image_reading(container, doc.sha1)).reading
-            is not None
-        ]
-
-    def _locate_excerpt(self, doc: ExcerptRun, transcription):
-        """Bind excerpt readings to verified original image parts."""
-        from yizkr.pipeline.container_sources import image_source_context
-        from yizkr.pipeline.source_context import SourceContext
-        from yizkr.pipeline.transcribe import reading_digest
-
-        context = SourceContext(
-            container=ArtifactRef(sha1=doc.containers[0].sha1),
-            limitations=["excerpt has no matching verified container reading"],
-        )
-        for candidate in self._excerpt_candidates(doc):
-            # Language resolution can change without changing the image text.
-            kept = candidate.transcription.model_copy(
-                update={"language": transcription.language}
-            )
-            if reading_digest(kept) != reading_digest(transcription):
-                continue
-            context = image_source_context(transcription, candidate.supports)
-            break
-        return transcription.model_copy(update={"source_context": context})
-
-    def _route(self, doc: DocumentRun) -> str:
-        """The route the document's transcription takes: an excerpt's is
-        the reading its container made of it (EXCERPT), unless a curator's
-        correction routes it to the correction."""
-        route = route_transcription(doc.source, doc.correction)
-        if isinstance(doc, ExcerptRun) and route == "vision":
-            return EXCERPT
-        return route
-
-    def _transcription_failure(
-        self, doc: DocumentRun, transcription
-    ) -> str | None:
-        """Why the transcription check fails `transcription` of the
-        document now, or None when it passes. A vision transcription made
-        whole is checked with its record, and fails without one; a text
-        file's, which has none, by its text. A container read page by page
-        (a PDF's, a deck's) is checked where the vision engine read it:
-        each page it read, with the page's one-page record
-        (`Transcription.page_record`), as its reading was checked when the
-        page was made, so that a page the record calls blank needs no
-        text; and the transcription of each image placed within a page
-        that the document's directory keeps (`_image_failure`). Its pages
-        read from the file's own text (a PDF's text layer, a deck's slide
-        XML) are the document's own text and are never checked. It is made
-        again, too, when what it marks is not kept whole beside it
-        (`_reading_failure`). A deck's is first checked against its slide
-        selection (SlideVision.reading_failure). A transcription that
-        passes carries the flag of the check made now, or none (the first
-        vision page's, for a container read page by page),
-        since a check changed since it was made may flag it otherwise; the
-        flag is no part of its content. It reads files only, and writes
-        none."""
-        from yizkr.pipeline.textlayer import VISION, is_pdf_input
-        from yizkr.pipeline.transcribe import check_vision_page, is_paged
-        from yizkr.pipeline.transcription_check import (
-            TranscriptionCheckFailed,
-            check_transcription,
-            is_pdf,
-            media_page_count,
-        )
-
-        failure = self.slide_vision.reading_failure(doc, transcription)
-        if failure is not None:
-            return failure
-
-        if is_pdf_input(doc.source):
-            from yizkr.pipeline.transcribe import pdf_reading_failure
-
-            failure = pdf_reading_failure(
-                doc.source,
-                transcription,
-                self.containers.excluded,
-                inventory=self.containers.pdf_inventory(doc),
-            )
-            if failure is not None:
-                return failure
-            if self._route(doc) not in CHECKED_ROUTES:
-                # A curator's correction remains exempt from model-answer
-                # quality checks; it still needs source admission above.
-                return None
-        if not is_paged(transcription):
-            sources = self.containers.container_sources(doc)
-            if sources is not None and any(
-                source.readable for source in sources.sources.values()
-            ):
-                return "container has independent source readings to prepare"
-            check = check_transcription(
-                transcription.text,
-                pages=media_page_count(doc.source),
-                record=transcription.record(),
-                expect_record=transcription.engine.startswith("llm-vision:"),
-                whole_pdf=is_pdf(doc.source),
-            )
-            if not check.passed:
-                return str(TranscriptionCheckFailed(check))
-            transcription.flag = check.signature if check.flagged else None
-            return None
-        flag = None
-        for page in transcription.pages or ():
-            if page.provenance.method == VISION:
-                check = check_vision_page(transcription, page)
-                if not check.passed:
-                    return (
-                        f"{TranscriptionCheckFailed(check)} (page {page.page})"
-                    )
-                if check.flagged and flag is None:
-                    flag = check.signature
-            for sha1 in page.images:
-                failure = self._image_failure(doc, sha1)
-                if failure is not None:
-                    return failure
-        failure = self._reading_failure(doc, transcription)
-        if failure is None:
-            transcription.flag = flag
-        return failure
-
-    def _reading_failure(self, doc: DocumentRun, transcription) -> str | None:
-        """Verify marked readings against eligible structural sources.
-
-        Inventory reconstruction does not invalidate a reading. Changed
-        source selection or missing image readings do: no stored marker
-        grants admission by itself.
-        """
-        from yizkr.pipeline.presentation import derived_transcription
-
-        images = list(
-            dict.fromkeys(
-                sha1
-                for page in transcription.pages or ()
-                for sha1 in page.images
-            )
-        )
-        if doc.kind == "presentation" and transcription.pages is None:
-            return "it has no pages, one per slide"
-        projection = self.containers.container_sources(doc)
-        if projection is None:
-            return None if not images else "reading has no container inventory"
-        if doc.kind == "presentation" and any(
-            body.text is None
-            or body.reading.state in {"failed", "unsupported"}
-            for body in projection.bodies
-        ):
-            return "current slide content or background is unresolved"
-        from yizkr.pipeline.container_sources import image_page_source
-        from yizkr.pipeline.containers import IMAGE_SOURCE
-
-        image_pages = {
-            body.locator.position
-            for body in projection.bodies
-            if image_page_source(projection, body) is not None
-        }
-        for page in transcription.pages or ():
-            if (page.page in image_pages) != (
-                page.provenance.method == IMAGE_SOURCE
-            ):
-                return "the reading's image-source page routes have changed"
-        for sha1 in images:
-            source = projection.sources.get(sha1)
-            if source is None or self.containers.excluded(sha1, source.names):
-                return (
-                    f"image {sha1[:12]} has no eligible bound source in "
-                    "the current inventory"
-                )
-        expected = {
-            sha1
-            for sha1, source in projection.sources.items()
-            if source.readable
-        }
-        placed = {
-            sha1
-            for sha1 in expected
-            if any(
-                p.occurrence == "paint"
-                for p in projection.sources[sha1].placements
-            )
-        }
-        if set(images) != placed:
-            return (
-                "the reading's images differ from the independent sources "
-                "in the current inventory"
-            )
-        for sha1 in expected:
-            if not derived_transcription(doc.dir, sha1).exists():
-                return (
-                    f"image {sha1[:12]} has no transcription of its own, so "
-                    "it is read again"
-                )
-            failure = self._image_failure(doc, sha1)
-            if failure is not None:
-                return failure
-        return None
-
-    def _image_reading(
-        self, doc: DocumentRun, sha1: str, *, verify_product: bool = True
-    ):
-        """Verify a saved image product against current source preparation."""
-        from yizkr.pipeline.media_stages import verify_image_reading
-
-        return verify_image_reading(
-            self.containers.container_sources(doc),
-            sha1,
-            doc.dir,
-            verify_product=verify_product,
-        )
-
-    def _image_failure(
-        self, doc: DocumentRun, sha1: str, *, verify_product: bool = True
-    ) -> str | None:
-        return self._image_reading(
-            doc, sha1, verify_product=verify_product
-        ).failure
-
     def _step_transcribe(self, doc: DocumentRun):
         """Read through the shared operation, then publish its products."""
         from yizkr.pipeline.container_lifecycle import (
@@ -2902,7 +2659,7 @@ class ScratchDriver:
 
         def transcribe():
             publish_pdf_inventory(doc, self.containers)
-            result = self._transcribe(doc, self._route(doc))
+            result = self._transcribe(doc, document_route(doc))
             try:
                 transcription = result.require_complete()
                 check_cancelled()
@@ -2971,7 +2728,7 @@ class ScratchDriver:
             return read_excerpt(
                 ExcerptReadRequest(
                     owner=ArtifactRef(sha1=doc.sha1),
-                    candidates=self._excerpt_candidates(doc),
+                    candidates=self.reading_checks.excerpt_candidates(doc),
                     language=self.language,
                     fallback_language=self.fallback_language,
                 )
@@ -3166,81 +2923,6 @@ class ScratchDriver:
             critique,
             attention=lambda _findings: results[0].attention,
         )
-
-    def _excerpts_of(
-        self, doc: DocumentRun, corpus: Collection[str]
-    ) -> list[ExcerptRun]:
-        """The excerpts of a container read page by page (ExcerptRun), by
-        their bound media owners, from the current source projection: each
-        eligible independent source that has a reading of its own
-        which passes the check (`_image_failure`), and which shows a page
-        of a document (`_image_shows_a_page`): an image whose record calls
-        every page blank (a photograph with no writing) or not a document
-        page (a colour chart) holds nothing to extract. An illegible one
-        is an excerpt, so that a reader sees it was there. An image the
-        never-ingest list names is left out, asked again here, and so is
-        one whose bytes a document of the corpus has (`corpus`, their
-        SHA-1s): that document is the witness, and its bytes are not
-        extracted again (ADR-0010). Each is found or made by its SHA-1
-        among the run's excerpts, so an image that several containers place
-        is one excerpt, with each of them among its containers. Reads files
-        only, and writes none."""
-        try:
-            projection = self.containers.container_sources(doc)
-        except Exception:
-            # A failed original-source preparation is reported by the
-            # document's stage. It cannot authorize any excerpt discovery.
-            return []
-        if projection is None:
-            return []
-        found = []
-        for sha1, medium in sorted(projection.sources.items()):
-            if (
-                sha1 in corpus
-                or medium.reading_path is None
-                or not medium.readable
-                or not self._image_shows_a_page(doc, sha1)
-            ):
-                continue
-            # A saved inventory can outlive its materialized bytes. Admit
-            # only the original source owner; the parent stage reconstructs
-            # missing, unreadable or mismatched files before arrivals recur.
-            try:
-                actual_sha1 = sha1_file(doc.dir / medium.file)
-            except OSError:
-                self._unavailable_excerpts.add(sha1)
-                continue
-            if actual_sha1 != sha1:
-                self._unavailable_excerpts.add(sha1)
-                continue
-            excerpt = self._excerpts.get(sha1)
-            if excerpt is None:
-                excerpt = self._excerpts[sha1] = ExcerptRun(
-                    sha1, doc, medium, self.state_dir
-                )
-                excerpt._sha1 = actual_sha1
-            else:
-                excerpt.placed_by(doc)
-            found.append(excerpt)
-        return found
-
-    def _image_shows_a_page(self, doc: DocumentRun, sha1: str) -> bool:
-        """Whether the reading the document's directory keeps of the image
-        with this SHA-1, one that passes the check, shows a page of a
-        document: its record calls some page transcribed or illegible,
-        not every page blank or not a document page (a reading with no
-        record is judged by its text alone, and does)."""
-        from yizkr.pipeline.transcription_record import (
-            BLANK,
-            NOT_A_DOCUMENT_PAGE,
-        )
-
-        checked = self._image_reading(doc, sha1)
-        if checked.reading is None:
-            return False
-        record = checked.reading.transcription.record()
-        nothing = {BLANK, NOT_A_DOCUMENT_PAGE}
-        return record is None or not set(record.statuses()) <= nothing
 
     def _plan_excerpts(self, excerpts: Sequence[ExcerptRun]) -> None:
         """Add the excerpts the run plan does not hold yet to it, as the

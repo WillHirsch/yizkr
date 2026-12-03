@@ -290,7 +290,7 @@ def recheck_containers(tmp_path, corpus, reader, *, exclusions):
     docs = driver.documents()
     for doc in docs:
         prepare_document(driver, doc, until="critique")
-    driver._known_excerpts(docs)
+    driver.excerpts.held(docs)
     return driver
 
 
@@ -306,7 +306,7 @@ def transcription_of(doc: DocumentRun) -> Transcription:
 
 def excerpt_of(orchestrator: ScratchDriver, sha1: str) -> ExcerptRun:
     """The excerpt the orchestrator's run found for an image."""
-    return orchestrator._excerpts[sha1]
+    return orchestrator.excerpts.found()[sha1]
 
 
 def page_methods(transcription: Transcription) -> list[tuple[int, str]]:

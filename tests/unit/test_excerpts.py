@@ -247,7 +247,7 @@ class TestAnExcerpt:
         (corpus / "letter-excerpt-1939.png").write_bytes(LETTER_PNG)
         reader = Reader({LETTER_SHA1: EXCERPT, "letter-excerpt-1939": EXCERPT})
         orchestrator = run(tmp_path, corpus, reader)
-        assert orchestrator._excerpts == {}
+        assert orchestrator.excerpts.found() == {}
         assert not (tmp_path / "state" / EXCERPTS_DIR).exists()
         letter = document(orchestrator, "letter-excerpt-1939.png")
         assert {c.source.artifact.sha1 for c in batch_of(letter).claims} == {
@@ -264,7 +264,7 @@ class TestAnExcerpt:
             Reader({}),
             exclusions=ExclusionList.parse(f"{LETTER_SHA1}\n"),
         )
-        assert orchestrator._excerpts == {}
+        assert orchestrator.excerpts.found() == {}
         assert LETTER_SHA1 not in planned(orchestrator)
 
     def test_the_never_ingest_list_is_asked_as_excerpts_are_found(
@@ -275,13 +275,11 @@ class TestAnExcerpt:
         corpus = folder(tmp_path, booklet=booklet())
         orchestrator = run(tmp_path, corpus, Reader({LETTER_SHA1: EXCERPT}))
         doc = document(orchestrator, "booklet.pdf")
-        orchestrator._excerpts = {}
-        assert [e.sha1 for e in orchestrator._excerpts_of(doc, ())] == [
-            LETTER_SHA1
-        ]
-        orchestrator._excerpts = {}
+        orchestrator.excerpts.begin(())
+        assert [e.sha1 for e in orchestrator.excerpts.of(doc)] == [LETTER_SHA1]
+        orchestrator.excerpts.begin(())
         orchestrator.exclusions = ExclusionList.parse(f"{LETTER_SHA1}\n")
-        assert orchestrator._excerpts_of(doc, ()) == []
+        assert orchestrator.excerpts.of(doc) == []
 
     def test_the_language_and_class_are_the_reading_s_record_s(self, tmp_path):
         """An excerpt's language comes from its reading's record, not from
@@ -344,7 +342,7 @@ class TestAnExcerpt:
         )
         doc = document(orchestrator, "booklet.pdf")
         assert derived_transcription(doc.dir, LETTER_SHA1).is_file()
-        assert orchestrator._excerpts == {}
+        assert orchestrator.excerpts.found() == {}
         assert not (tmp_path / "state" / EXCERPTS_DIR).exists()
         assert LETTER_SHA1 not in planned(orchestrator)
 
@@ -415,7 +413,7 @@ class TestAnExcerpt:
         orchestrator = run(
             tmp_path, corpus, Reader({LETTER_SHA1: Raw(REFUSAL)})
         )
-        assert orchestrator._excerpts == {}
+        assert orchestrator.excerpts.found() == {}
         assert not (tmp_path / "state" / EXCERPTS_DIR).exists()
 
     def test_a_second_run_reuses_every_view(self, tmp_path):
@@ -475,7 +473,7 @@ class TestReuse:
         corpus = folder(tmp_path, booklet=booklet())
         reader = Reader({LETTER_SHA1: [Raw(REFUSAL), EXCERPT]})
         first = run(tmp_path, corpus, reader)
-        assert first._excerpts == {}
+        assert first.excerpts.found() == {}
         again = run(tmp_path, corpus, reader)
         (aside,) = set_asides(again)
         assert aside["reason"] == (
@@ -517,7 +515,7 @@ class TestReuse:
         assert reader.read == []
         assert LETTER_SHA1 not in transcription_of(doc).text
         assert saved_sources(doc.dir).sources == {}
-        assert again._excerpts == {}
+        assert again.excerpts.found() == {}
         assert not [
             event
             for event in again.rundir.events()
@@ -718,7 +716,7 @@ class TestRegistration:
             self.talk_and_booklet(tmp_path, listed)
         )
         assert reader.read == []
-        assert orchestrator._excerpts == {}
+        assert orchestrator.excerpts.found() == {}
         assert SHARED_LETTER_SHA1 not in planned(orchestrator)
         for doc in (pdf, talk):
             assert not any(page.images for page in transcription_of(doc).pages)
@@ -756,7 +754,7 @@ class TestRegistration:
             "booklet.pdf"
         ]
         assert reader.read == []
-        assert orchestrator._excerpts == {}
+        assert orchestrator.excerpts.found() == {}
         assert LETTER_SHA1 not in planned(orchestrator)
         wiki = FakeWiki()
         registration = replace(orchestrator.registration, client=lambda: wiki)
@@ -947,7 +945,7 @@ class TestAScratchRun:
         corpus.texts["letter-excerpt-1939.png"] = EXCERPT + "\nAnother."
         driver = a_run(tmp_path, corpus, fakes)
         assert driver.run() == EXIT_OK
-        assert driver._excerpts == {}
+        assert driver.excerpts.found() == {}
         assert not (driver.state_dir / EXCERPTS_DIR).exists()
         kinds = {
             d["kind"] for d in RunDir(driver.state_dir).manifest()["documents"]

@@ -57,9 +57,15 @@ from yizkr import cli
 from yizkr.core.corpus import ExclusionConfigError, ExclusionList
 from yizkr.pipeline import estimate, llm, preflight, scratch, stage_planning
 from yizkr.pipeline.chunking import parse_chunk_response, parse_chunk_unread
-from yizkr.pipeline.document_state import CHECKED_ROUTES, ProcessingUnavailable
+from yizkr.pipeline.document_state import (
+    CHECKED_ROUTES,
+    DocumentRun,
+    ExcerptRun,
+    ProcessingUnavailable,
+)
 from yizkr.pipeline.estimate import FIRST_TURNS, Estimator, StageCalls
 from yizkr.pipeline.llmcache import CacheRefused
+from yizkr.pipeline.reading_checks import document_route
 from yizkr.pipeline.rundir import RunDir, RunSettingsConflict
 from yizkr.pipeline.scratch import (
     EXIT_FAILED,
@@ -1987,8 +1993,10 @@ class TestCheckedRoutes:
     """The estimate checks a reused transcription again on exactly the
     routes the driver does (#616): Estimator._transcription and
     Estimator._stale_stages as ScratchDriver._transcription, one list,
-    CHECKED_ROUTES. Each looks the view up through a stand-in that notes
-    whether it was handed a recheck; nothing is read or run."""
+    CHECKED_ROUTES. Each document takes its route from its own source and
+    directory, as a run's does (reading_checks.document_route), and each
+    caller looks its view up through a stand-in that notes whether it was
+    handed a recheck; no view is read and nothing is run."""
 
     ROUTES = ("vision", "paged", "text-file", "correction", "excerpt")
     # the dispatched routes whose transcribers do not check their output:
@@ -2000,6 +2008,34 @@ class TestCheckedRoutes:
         every checked route is dispatched."""
         assert set(self.ROUTES) == CHECKED_ROUTES | self.UNCHECKED
         assert not CHECKED_ROUTES & self.UNCHECKED
+
+    @staticmethod
+    def document(corpus: Path, state: Path, route: str) -> DocumentRun:
+        """A document of the corpus folder whose transcription takes
+        `route`: a postcard's text, a photograph, a booklet PDF, the
+        postcard with a curator's correction, or an image the booklet
+        places, read on its own."""
+        corpus.mkdir()
+        if route == "excerpt":
+            booklet = DocumentRun(corpus / "family-booklet-2011.pdf", state)
+            booklet.dir.mkdir(parents=True)
+            (booklet.dir / "letter-excerpt-1939.png").write_bytes(b"letter")
+            image = SimpleNamespace(
+                file="letter-excerpt-1939.png", names=["page 2, image 1"]
+            )
+            return ExcerptRun("b" * 40, booklet, image, state)
+        name = {
+            "vision": PHOTO,
+            "paged": "family-booklet-2011.pdf",
+            "text-file": TEXT,
+            "correction": TEXT,
+        }[route]
+        (corpus / name).write_text(name)
+        doc = DocumentRun(corpus / name, state)
+        if route == "correction":
+            doc.dir.mkdir(parents=True)
+            doc.correction.write_text("Rahel was born in 1871.")
+        return doc
 
     @pytest.mark.parametrize("route", ROUTES)
     def test_the_estimate_rechecks_where_the_driver_does(
@@ -2014,27 +2050,20 @@ class TestCheckedRoutes:
 
             return look
 
-        monkeypatch.setattr(ScratchDriver, "_route", lambda self, doc: route)
-        monkeypatch.setattr(
-            estimate, "route_transcription", lambda source, correction: route
-        )
+        corpus, state = tmp_path / "corpus", tmp_path / "state"
+        doc = self.document(corpus, state, route)
+        assert document_route(doc) == route
+        options = {
+            "cache_dir": tmp_path / "cache",
+            "exclusions": ExclusionList(),
+            "log": quiet,
+        }
         monkeypatch.setattr(ScratchDriver, "_reused_view", looked("driver"))
-        source = tmp_path / "a-letter.txt"
-        source.write_text(LETTER)
-        doc = SimpleNamespace(
-            sha1="a" * 40,
-            source=source,
-            correction=None,
-            transcription=Path("transcription.json"),
-            batch=Path("batch.json"),
-            critique=Path("critique.json"),
-        )
-        driver = object.__new__(ScratchDriver)
-        driver._views = {}
+        driver = ScratchDriver(corpus, state, **options)
         with pytest.raises(_Looked):
             driver._transcription(doc)
 
-        estimator = object.__new__(Estimator)
+        estimator = Estimator(corpus, state, **options)
         monkeypatch.setattr(Estimator, "_stands", looked("estimate"))
         with pytest.raises(_Looked):
             estimator._transcription(doc, False, None)

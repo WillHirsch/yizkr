@@ -417,7 +417,7 @@ class TestDirectPictureBackgrounds:
         driver = run(tmp_path, corpus, reader)
         container = document(driver, "library-talk-2018.pptx")
         assert reader.read == [(f"{LETTER_SHA1}.png", LETTER_SHA1)]
-        assert set(driver._excerpts) == {LETTER_SHA1}
+        assert set(driver.excerpts.found()) == {LETTER_SHA1}
         sources = saved_sources(container.dir)
         assert set(sources.sources) == {LETTER_SHA1}
         placed = sources.sources[LETTER_SHA1].placements
@@ -444,7 +444,7 @@ class TestDirectPictureBackgrounds:
         driver = run(tmp_path, corpus, reader, exclusions=exclusions)
         container = document(driver, "library-talk-2018.pptx")
         assert reader.read == []
-        assert driver._excerpts == {}
+        assert driver.excerpts.found() == {}
         sources = saved_sources(container.dir)
         assert sources.sources == {}
         assert sources.inventory.placements[0].occurrence == "paint"
@@ -520,7 +520,7 @@ class TestInheritedPictureBackgrounds:
         container = document(driver, "library-talk-2018.pptx")
         excerpt = excerpt_of(driver, LETTER_SHA1)
         assert reader.read == [(f"{LETTER_SHA1}.png", LETTER_SHA1)]
-        assert set(driver._excerpts) == {LETTER_SHA1}
+        assert set(driver.excerpts.found()) == {LETTER_SHA1}
         (source,) = saved_sources(container.dir).sources.values()
         assert [p.locator.position for p in source.placements] == [1, 2]
         assert len({p.id for p in source.placements}) == 2
@@ -556,7 +556,7 @@ class TestInheritedPictureBackgrounds:
             tmp_path, corpus, reader, exclusions=ExclusionList.parse(exclusion)
         )
         assert reader.read == []
-        assert driver._excerpts == {}
+        assert driver.excerpts.found() == {}
         sources = saved_sources(document(driver, "library-talk-2018.pptx").dir)
         assert sources.sources == {}
         assert [p.locator.position for p in sources.inventory.placements] == [
@@ -594,7 +594,7 @@ class TestInheritedPictureBackgrounds:
         assert [p.locator.position for p in source.placements] == (
             [] if override_all else [1]
         )
-        assert set(driver._excerpts) == {LETTER_SHA1}
+        assert set(driver.excerpts.found()) == {LETTER_SHA1}
 
 
 class TestReadSlides:
@@ -917,7 +917,7 @@ class TestADeckSImages:
         orchestrator = run(tmp_path, corpus, RefusingReader({}))
         doc = document(orchestrator, "talk.pptx")
         assert transcription_of(doc).text == deck_text(path)
-        assert orchestrator._excerpts == {}
+        assert orchestrator.excerpts.found() == {}
 
     def test_a_reused_view_stands_without_a_call(self, tmp_path):
         """A second run reads nothing again: the deck's view, its image's
@@ -992,7 +992,7 @@ class TestADeckSImages:
         )
         doc = document(orchestrator, "library-talk-2018.pptx")
         assert doc.state.status == BATCHED, doc.state.error
-        assert orchestrator._excerpts == {}
+        assert orchestrator.excerpts.found() == {}
         assert reader.read == []
         assert transcription_of(doc).pages[1].images == []
         assert LETTER_SHA1 not in saved_sources(doc.dir).sources
@@ -1033,7 +1033,7 @@ class TestADeckSImages:
         )
         assert transcription_of(doc).pages[1].images == []
         assert derived_transcription(doc.dir, LETTER_SHA1).exists()
-        assert second._excerpts == {}
+        assert second.excerpts.found() == {}
 
     def test_a_failed_reading_is_noted_by_its_slide(self, tmp_path):
         """An image whose reading the check fails has no reading of its
@@ -1046,7 +1046,7 @@ class TestADeckSImages:
         )
         doc = document(orchestrator, "library-talk-2018.pptx")
         assert doc.state.status == BATCHED, doc.state.error
-        assert orchestrator._excerpts == {}
+        assert orchestrator.excerpts.found() == {}
         (done,) = [
             event
             for event in this_run(orchestrator, "done")
@@ -1161,7 +1161,7 @@ class TestAGlobFollowsTheBytes:
             tmp_path, corpus, reader := Reader({}), exclusions=listed
         )
         assert reader.read == []
-        assert orchestrator._excerpts == {}
+        assert orchestrator.excerpts.found() == {}
         later = document(orchestrator, "library-talk-2019.pptx")
         assert later.state.status == BATCHED, later.state.error
         assert transcription_of(later).pages[0].images == []
@@ -1190,7 +1190,7 @@ class TestAGlobFollowsTheBytes:
             tmp_path, corpus, reader := Reader({}), exclusions=self.LISTED
         )
         assert reader.read == []
-        assert orchestrator._excerpts == {}
+        assert orchestrator.excerpts.found() == {}
 
     def test_a_file_that_is_the_bytes_is_excluded(self, tmp_path):
         """A file of the folder whose bytes are the named image is
@@ -1236,7 +1236,7 @@ class TestAGlobFollowsTheBytes:
             Reader({LETTER_SHA1: EXCERPT}),
             exclusions=ExclusionList.parse(f"{sha1(RULE)}\n"),
         )
-        assert LETTER_SHA1 in orchestrator._excerpts
+        assert LETTER_SHA1 in orchestrator.excerpts.found()
 
     def test_a_corrupt_member_refuses_the_run(self, tmp_path):
         """A member the glob names whose compressed bytes are damaged
@@ -1312,7 +1312,7 @@ class TestAGlobFollowsTheBytes:
             Reader({SHARED_LETTER_SHA1: EXCERPT}),
             exclusions=ExclusionList(),
         )
-        assert SHARED_LETTER_SHA1 in first._excerpts
+        assert SHARED_LETTER_SHA1 in first.excerpts.found()
         again = recheck_containers(
             tmp_path,
             corpus,
@@ -1320,7 +1320,7 @@ class TestAGlobFollowsTheBytes:
             exclusions=ExclusionList.parse("image2.jpg"),
         )
         assert reader.read == []
-        assert again._excerpts == {}
+        assert again.excerpts.found() == {}
         reread = {
             event["subject"]
             for event in this_run(again, "started")
