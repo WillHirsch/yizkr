@@ -1317,8 +1317,9 @@ class ScratchDriver:
         the stage has ended with its view and the document's state
         saved, and so is a transcription's reading, which the contexts of
         the images the document places are built from: the reading is
-        dropped as the stage begins, so a document whose transcription is
-        held, cancelled or fails, or whose state is not saved, has none."""
+        dropped as the stage begins, so a document whose transcription does
+        not end here, however it stops (held, cancelled, failed or
+        interrupted, or with its state unsaved), has none."""
         self.log(f"{stage:13} {doc.source.name}")
         self._refreshing = []
         reading = stage == "transcription"

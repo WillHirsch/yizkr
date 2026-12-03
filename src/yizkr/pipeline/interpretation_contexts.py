@@ -4,7 +4,11 @@ readings they are built from.
 An image that a container places as a whole page is interpreted with the
 readings around it: its interpretation context. What one context holds,
 and how it is built from the readings it is given, is
-yizkr.pipeline.interpretation_context's. `InterpretationContexts` keeps
+yizkr.pipeline.interpretation_context's. That module is one of the
+extraction and critique stages' processing resources
+(yizkr.pipeline.stage_planning), so an edit to it changes the processing
+fingerprint of every extraction and critique view; this module is not
+one of them. `InterpretationContexts` keeps
 what a run needs to build them: the containers that place each source as
 a page (the parent index, made anew from the documents each discovery
 finds), the reading of each container whose transcription has completed
