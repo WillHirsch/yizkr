@@ -760,15 +760,15 @@ WRITES = ("page-write", "item-create", "item-edit", "upload")
 def categories(requests: Counter) -> dict[str, int | float]:
     """The request counts `requests` gives by kind, gathered as the
     measured reads and writes are named: whole-instance entity scans and
-    the requests they take, revision batches, immutable page reads (two
-    requests each), item reads, writes, query-service queries, every other
+    the requests they take, revision batches, immutable page reads (one
+    request each), item reads, writes, query-service queries, every other
     server request, and the review-store calls and proposals read."""
     server = {k: v for k, v in requests.items() if not k.startswith("store")}
     named = {
         "entity scans": requests["entity-scan"],
         "entity scan requests": sum(requests[k] for k in SCAN),
         "revision reads": requests["revision-read"],
-        "immutable page reads": requests["page-read"] / 2,
+        "immutable page reads": requests["page-read"],
         "item reads": sum(requests[k] for k in ITEM_READS),
         "writes": sum(requests[k] for k in WRITES),
         "query-service queries": sum(

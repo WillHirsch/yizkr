@@ -208,27 +208,27 @@ Three sizes span fifty times in identities and in entities:
 | medium | 10 | 2 | half | 2 | 1,203 | 20 | 20 |
 | large | 50 | 2 | half | 2 | 10,203 | 100 | 100 |
 
-Every size starts from the bootstrapped model's 203 properties and items; medium and large add 1,000 and 10,000 people already in the graph, items that no register names and that hold no registry binding. The report is a new JSON file (an existing one is never overwritten). It gives every operation's kind and register, the graph's state before it (entities, bindings, authorizations, assignment commits, application plans, identity and claim proposals), its server requests by kind, the records it wrote by kind, its review-store calls and the proposal rows `list_proposals` returned, and its wall time; each phase's totals; and the mean cost of one identity (its share of its register's identity review, and its application), one claim (its share of its register's claim review and application) and one registration. The request categories are entity scans (whole-instance enumerations, `iter_entities` or `list_entity_ids`) and the listing and 50-entity batch requests they take, revision reads, immutable page reads (two requests each), item reads, writes (page edits, item creations and edits, uploads), query-service queries by purpose, and other requests: the mutation guard, revision and log watermarks, retained-code checks, registry page listings and creation checks, vocabulary reads, page texts, file reads and logins. With `--trace` the report also counts every request by the chain of yizkr functions that sent it. With `--baseline` the command prints the ratio of each per-identity and per-claim category to the baseline's, for each size measured at the same scale, and gives no verdict. A missing or unreadable baseline, a file that is not a report of format 1 with sizes (the regression baseline below has none) or an existing `--output` ends the command with a message and exit 2 before anything is measured. Any failure once measuring has begun, such as a request the fake does not model, a refusal by the path or a report that cannot be written, stops it with a traceback and exit 1; `make` reports either as exit 2. On the development host the small size takes seconds, medium about three minutes and large about forty minutes, with at most about 700 MB of memory.
+Every size starts from the bootstrapped model's 203 properties and items; medium and large add 1,000 and 10,000 people already in the graph, items that no register names and that hold no registry binding. The report is a new JSON file (an existing one is never overwritten). It gives every operation's kind and register, the graph's state before it (entities, bindings, authorizations, assignment commits, application plans, identity and claim proposals), its server requests by kind, the records it wrote by kind, its review-store calls and the proposal rows `list_proposals` returned, and its wall time; each phase's totals; and the mean cost of one identity (its share of its register's identity review, and its application), one claim (its share of its register's claim review and application) and one registration. The request categories are entity scans (whole-instance enumerations, `iter_entities` or `list_entity_ids`) and the listing and 50-entity batch requests they take, revision reads, immutable page reads (one request each), item reads, writes (page edits, item creations and edits, uploads), query-service queries by purpose, and other requests: the mutation guard, revision and log watermarks, retained-code checks, registry page listings and creation checks, vocabulary reads, page texts, file reads and logins. With `--trace` the report also counts every request by the chain of yizkr functions that sent it. With `--baseline` the command prints the ratio of each per-identity and per-claim category to the baseline's, for each size measured at the same scale, and gives no verdict. A missing or unreadable baseline, a file that is not a report of format 1 with sizes (the regression baseline below has none) or an existing `--output` ends the command with a message and exit 2 before anything is measured. Any failure once measuring has begun, such as a request the fake does not model, a refusal by the path or a report that cannot be written, stops it with a traceback and exit 1; `make` reports either as exit 2. On the shared development host (Linux under WSL2, 14 CPUs), in two runs of 2026-12-03 with other work beside them, the small size took seconds, medium about one minute and large 43 and 48 minutes, with at most about 700 MB of memory.
 
 ### What one identity and one claim cost
 
-Measured on a shared development host. The request counts do not depend on the host; the seconds do, and with other work running they are indicative only.
+Measured on 2026-12-03 on the shared development host named above, with other work running beside it. The request counts do not depend on the host; the seconds do, and they are indicative only.
 
 Mean cost of one identity:
 
 | Size | Entities before | Server requests | Entity scans | Entity-scan requests | Immutable page reads | Item reads | Writes | Query-service queries | Review-store calls | Proposals read | Seconds |
 | --- | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
-| small | 203 | 1,239 | 11.0 | 68 | 481 | 7.0 | 11.0 | 14.0 | 85 | 19 | 1.27 |
-| medium | 1,203 | 4,570 | 9.5 | 210 | 1,856 | 14.4 | 11.3 | 10.5 | 108 | 36 | 5.60 |
-| large | 10,203 | 18,769 | 9.5 | 1,564 | 7,239 | 44.5 | 11.1 | 10.5 | 108 | 36 | 18.31 |
+| small | 203 | 758 | 11.0 | 68 | 481 | 7.0 | 11.0 | 14.0 | 85 | 19 | 0.80 |
+| medium | 1,203 | 2,714 | 9.5 | 210 | 1,856 | 14.4 | 11.3 | 10.5 | 108 | 36 | 2.47 |
+| large | 10,203 | 11,529 | 9.5 | 1,564 | 7,239 | 44.5 | 11.1 | 10.5 | 108 | 36 | 21.71 |
 
 Mean cost of one claim:
 
 | Size | Entities before | Server requests | Entity scans | Entity-scan requests | Immutable page reads | Item reads | Writes | Query-service queries | Review-store calls | Proposals read | Seconds |
 | --- | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
-| small | 203 | 1,248 | 13.0 | 104 | 494 | 8.0 | 10.0 | 0.0 | 66 | 17 | 0.86 |
-| medium | 1,203 | 2,800 | 8.0 | 241 | 1,117 | 7.5 | 7.0 | 0.0 | 52 | 17 | 2.31 |
-| large | 10,203 | 10,596 | 8.0 | 1,841 | 3,835 | 7.5 | 7.0 | 0.0 | 52 | 17 | 4.69 |
+| small | 203 | 754 | 13.0 | 104 | 494 | 8.0 | 10.0 | 0.0 | 66 | 17 | 0.65 |
+| medium | 1,203 | 1,683 | 8.0 | 241 | 1,117 | 7.5 | 7.0 | 0.0 | 52 | 17 | 0.80 |
+| large | 10,203 | 6,760 | 8.0 | 1,841 | 3,835 | 7.5 | 7.0 | 0.0 | 52 | 17 | 5.87 |
 
 The small size applies one claim per register and medium and large two, so a claim's share of each application's fixed scans halves from small to medium.
 
@@ -236,22 +236,22 @@ Each phase's requests per operation, as the mean over the size's operations, gro
 
 | Phase                | small | medium |  large |
 | -------------------- | ----: | -----: | -----: |
-| Registration         |   106 |    172 |    772 |
-| Identity review      |   146 |    666 |  3,133 |
-| Identity application | 1,092 |  4,237 | 17,202 |
-| Claim review         |   168 |    575 |  2,172 |
-| Claim application    | 1,080 |  5,026 | 19,020 |
+| Registration         |    75 |    141 |    741 |
+| Identity review      |   102 |    426 |  2,090 |
+| Identity application |   656 |  2,501 | 10,484 |
+| Claim review         |   102 |    352 |  1,431 |
+| Claim application    |   651 |  3,013 | 12,090 |
 
-Immutable registry page reads dominate. Their two requests each are 78 and 80 per cent of the small and medium sizes' requests and 75 per cent of the large size's, where entity scans and revision reads take 15 per cent. Most are the chain replays and the generation page rereads that come with every registry call. A mean also hides that an operation's cost grows with what came before it. Fitted over the medium size's operations (to within 2 per cent of each, apart from 7 for the first claim review), each operation costs a fixed number of requests, a number more for each earlier creation (in these cohorts each creation's binding, authorization and assignment commit come together; an assignment to an earlier register's entity adds a commit alone, which costs each later identity application about ten more immutable page reads), and about 22 more requests per 1,000 entities for each of its entity scans. Each operation also reads the same number of proposal rows, whatever other registers' proposals the review store holds:
+Immutable registry page reads dominate. At one request each, they are 63 and 67 per cent of the small and medium sizes' requests and 59 per cent of the large size's, where entity scans and revision reads take 23 per cent. Most are the chain replays and the generation page rereads that come with every registry call. A mean also hides that an operation's cost grows with what came before it. Fitted by least squares over the medium size's operations (to within 2 per cent of each, apart from the first two claim reviews, by 6 and 2.4 per cent), each operation costs a fixed number of requests, a number more for each earlier creation (in these cohorts each creation's binding, authorization and assignment commit come together; an assignment to an earlier register's entity adds a commit alone, which costs each later identity application about ten more immutable page reads), and about 22 more requests per 1,000 entities for each of its entity scans. Each operation also reads the same number of proposal rows, whatever other registers' proposals the review store holds:
 
 | Operation | Entity scans | Requests at 1,203 entities, no earlier creation | More per earlier creation | More per 1,000 entities | Proposal rows read |
 | --- | --: | --: | --: | --: | --: |
-| Registration | 3 | 172 | 0 | 66 | 0 |
-| Identity review, two mentions | 3 | 165 | 93 | 66 | 4 |
-| Identity application, new entity | 8 | 1,367 | 579 | 176 | 34 |
-| Identity application, assignment | 8 | 575 | 554 | 176 | 34 |
-| Claim review, two claims | 2 | 197 | 58 | 44 | 14 |
-| Claim application, two claims | 14 | 1,406 | 557 | 308 | 20 |
+| Registration | 3 | 141 | 0 | 66 | 0 |
+| Identity review, two mentions | 3 | 141 | 53 | 66 | 4 |
+| Identity application, new entity | 8 | 887 | 325 | 176 | 34 |
+| Identity application, assignment | 8 | 444 | 312 | 176 | 34 |
+| Claim review, two claims | 2 | 138 | 33 | 44 | 14 |
+| Claim application, two claims | 14 | 982 | 313 | 308 | 20 |
 
 The large size's operations, fitted the same way, give the same figures per earlier creation to within 4 per cent and the same proposal rows read, and fixed parts larger by about nine times the entity column's figure, for the 9,000 more entities they meet. A cohort's total therefore grows with the square of its creations, and every operation also grows with the entities it meets. The reads that grow:
 
@@ -284,7 +284,7 @@ Reading the code suggests that the reads below cover the whole graph, or its who
 - **`accept_reviewed_assignments` verifies every binding in `current_targets`, which `prepare_cohort_additions` fills with every indexed binding, and checks each approved creation against every target.** Confirmed. With the chain replays, which verify each creation commit's binding and reviewed creation again, an identity application calls `verify_binding` and `verify_reviewed_creation` about eleven more times for each earlier creation.
 - **`publish_cohort_assignment` runs once per accepted mention, replays the chain at its start and at each revalidation, scans every entity for source ownership (`identity_provenance._targets`) and creates one metadata item.** Corrected: it replays the chain six times (at its start, at its own revalidation and at four in `publish_identity_record`) and `_targets` scans every entity three times (before publication, after the metadata item's creation and at completion). Besides the metadata item it makes the two item edits and the alias receipt in the table above. With the capture and acceptance (`accept_reviewed_assignments` and its `append_assignments`), an identity application replays the chain ten times.
 - **`SourceIngestion._admit_registration` and `_verify_source` scan every entity for each registration and each later step.** Confirmed, and `Registrar` scans the whole instance once more per registration: three full scans per registration. `_verify_source` scans once per identity or claim review, twice per identity application and three times per claim application.
-- **Each read of an immutable registry page is two API requests (`WikiClient.immutable_page`), and most registry calls reread the generation page.** Confirmed: generation rereads are 35 to 48 per cent of each operation's immutable page reads at the medium size.
+- **Each read of an immutable registry page is one API request (`WikiClient.immutable_page`), and most registry calls reread the generation page.** Confirmed: generation rereads are 35 to 48 per cent of each operation's immutable page reads at the medium size.
 
 Not listed: each protected operation sends four to six requests to the server's mutation guard (begin, inspect, end and `assert_active`), and each retained-code check (`require_retained_code`) is a request: two per registration, seven per new entity's application, five per assignment's and 4n + 3 per application of n claims.
 
@@ -318,7 +318,7 @@ make integration-down ARGS="--measure --state /tmp/yizkr-fictional-measure"
 
 `--measure` runs the launcher's `MEASUREMENT_CASES` instead of `REQUIRED_CASES`, each group on a fresh stack of its own; CI never passes it, and it adds no case to the required lane. Each mode's `run` and `down` also tear down the other mode's stacks on the same state directory, which a killed run can leave, without listing them in the evidence: one more stack removal each, usually of a project that does not exist. The [assignment-cost case](../tests/fictional_integration/test_assignment_cost.py) takes the small cohort through the same driver against the real Wikibase and query service. It counts every API request and query-service query at the transport by the offline kinds and times each operation. Before each identity preparation and application it waits until the query service's revision index equals the API's entity revisions, polling every quarter second for at most 300 seconds, and times those waits apart (`sync_seconds`, `sync_seconds_per_identity`). It then measures the same cohort against the fake in the same process. The run writes `<state>/assignment_cost.json` with both reports and, for each operation, the request and write kinds whose counts differ, beside the lane's usual evidence, which names the run `make test-integration ARGS="--measure"`. Record the run's revision, command, source hash and result in the pull request. Give each measurement run a new state directory: in a shared one its evidence would replace a required run's, and an earlier run's report would survive a failed run, since a run first clears only the lane's evidence files from its state directory.
 
-Two more measurement cases in the same module take the cohort `BATCHED` (`tests/fixtures/assignment_cohort.py`: two registers of five people, one of the second's an earlier register's, no claims; ten identities and nine creations) through the same driver, each on a fresh stack of its own. `test_identity_cost_with_a_call_per_mention` applies each mention's identity by a call of its own, as the sizes above do; `test_identity_cost_with_a_call_per_register` applies each register's mentions by one call, the driver's `batched` mode. They write `<state>/identity_cost_per_mention.json` and `<state>/identity_cost_batched.json`, each with its live and offline reports, their differences and its `throughput`: the identities it applied per minute over its identity review and application alone (`per_minute`) and with its waits for the query service (`per_minute_with_waits`). Compare the two from a run with `--stacks 1`. Offline, at that scale, one call per register sends 2,997 requests per identity against 3,491, and the driver synchronises the index four times rather than twelve; the requests each creation costs are unchanged ([#867](https://github.com/WillHirsch/yizkr/issues/867)).
+Two more measurement cases in the same module take the cohort `BATCHED` (`tests/fixtures/assignment_cohort.py`: two registers of five people, one of the second's an earlier register's, no claims; ten identities and nine creations) through the same driver, each on a fresh stack of its own. `test_identity_cost_with_a_call_per_mention` applies each mention's identity by a call of its own, as the sizes above do; `test_identity_cost_with_a_call_per_register` applies each register's mentions by one call, the driver's `batched` mode. They write `<state>/identity_cost_per_mention.json` and `<state>/identity_cost_batched.json`, each with its live and offline reports, their differences and its `throughput`: the identities it applied per minute over its identity review and application alone (`per_minute`) and with its waits for the query service (`per_minute_with_waits`). Compare the two from a run with `--stacks 1`. Offline, at that scale, one call per register sends 1,710 requests per identity against 2,010, and the driver synchronises the index four times rather than twelve; the requests each creation costs are unchanged ([#867](https://github.com/WillHirsch/yizkr/issues/867)).
 
 The small size, applied a mention at a time, was measured on a real stack at revision e887b24 on 2026-11-25: about 50 seconds per identity, 1.2 identities per minute, and 61 seconds per claim, with about 9 seconds more of query-service wait per identity.
 

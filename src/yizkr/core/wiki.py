@@ -578,34 +578,54 @@ class WikiClient:
     # -- wiki pages ---------------------------------------------------------
 
     def immutable_page(self, title: str) -> WikiPage | None:
-        """Read an immutable record; edited or unavailable evidence refuses."""
-        for log_type in ("delete", "move"):
-            params = {
+        """Read an immutable record with one API request; deleted, moved,
+        edited or unavailable evidence refuses.
+
+        The request asks for the title's whole log, unfiltered, and its
+        current revision together. MediaWiki logs a `create` event for
+        every new page, so only an event of type `delete` (deletion,
+        restoration, revision deletion and others) or `move` refuses,
+        whatever its action, and other types are ignored. The refusal
+        depends on each event's type, so an event without one refuses, as
+        does a log that is absent or asks to continue: a page deleted and
+        created again lists `create`, `delete` and `create`, and only its
+        whole log shows the deletion. The log is checked before the
+        missing-page return, because a deleted page arrives as a `delete`
+        event and a missing page.
+        """
+        data = self.api_get(
+            {
                 "action": "query",
                 "list": "logevents",
                 "letitle": title,
-                "letype": log_type,
-                "lelimit": 1,
                 "leprop": "ids|type",
+                "lelimit": "max",
+                "prop": "revisions",
+                "titles": title,
+                "rvprop": "ids|content",
+                "rvslots": "main",
+                "formatversion": "2",
             }
-            if log_type == "move":
-                # One query can return both the move log and page content.
-                params.update(
-                    {
-                        "prop": "revisions",
-                        "titles": title,
-                        "rvprop": "ids|content",
-                        "rvslots": "main",
-                        "formatversion": "2",
-                    }
+        )
+        query = data.get("query", {})
+        events = query.get("logevents")
+        if "continue" in data or not isinstance(events, list):
+            raise RecoveryEvidenceError(
+                "recovery page log is incomplete; reconciliation required"
+            )
+        for event in events:
+            log_type = event.get("type") if isinstance(event, dict) else None
+            if not isinstance(log_type, str):
+                raise RecoveryEvidenceError(
+                    "recovery page log event has no type; "
+                    "reconciliation required"
                 )
-            data = self.api_get(params)
-            if data.get("query", {}).get("logevents"):
+            if log_type in ("delete", "move"):
                 raise RecoveryEvidenceError(
                     "recovery page was deleted or moved; "
                     "reconciliation required"
                 )
-        pages = data.get("query", {}).get("pages", [])
+        pages = query.get("pages", [])
         if len(pages) != 1:
             raise RecoveryEvidenceError("missing recovery page response")
         page = pages[0]
